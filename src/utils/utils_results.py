@@ -762,6 +762,21 @@ def plot_group_history(histories: List[List[Dict[str, Any]]], problem_dir: str) 
         )
 
 
+def _format_vector(vec: np.ndarray, max_elems: int = 6, precision: int = 4) -> str:
+    """
+    Pretty-print a vector with optional truncation. Includes L2-norm for context.
+    """
+    if vec is None:
+        return "None"
+    arr = np.asarray(vec, dtype=float).ravel()
+    if arr.size <= max_elems:
+        body = ", ".join(f"{v:.{precision}g}" for v in arr)
+        return f"[{body}]"
+    head = ", ".join(f"{v:.{precision}g}" for v in arr[:3])
+    tail = ", ".join(f"{v:.{precision}g}" for v in arr[-3:])
+    norm = float(np.linalg.norm(arr))
+    return f"[{head}, …, {tail}] (||x_opt||2={norm:.{precision}g})"
+
 def log_problem_metadata(
     pname: str, problem: OptimizationProblem, output_dir: str = None
 ):
@@ -792,6 +807,11 @@ def log_problem_metadata(
     dim = problem.bounds.shape[0]
     lb, ub = problem.bounds[0]
     f_opt = problem.target_value
+    x_opt = getattr(problem, "x_opt", None)
+    seed = getattr(problem, "seed", None)
+
+    x_opt_str = _format_vector(x_opt)
+
 
     # Classical problem
     if base_name in _basic_configs:
@@ -800,6 +820,13 @@ def log_problem_metadata(
         logger.info(
             f"• Classical problem '{pname}': dim={dim}, bounds=[{lb},{ub}], f_opt={f_opt}"
         )
+        if seed is not None:
+            logger.info(
+                f"• Classical problem '{pname}': dim={dim}, bounds=[{lb},{ub}], seed={seed}, f_opt={f_opt}, x_opt={x_opt_str}")
+        else:
+            logger.info(
+                f"• Classical problem '{pname}': dim={dim}, bounds=[{lb},{ub}], f_opt={f_opt}, x_opt={x_opt_str}")
+
         mlflow.log_param(f"{pname}_dim", dim)
         mlflow.log_param(f"{pname}_bounds", f"[{lb},{ub}]")
         mlflow.log_param(f"{pname}_fopt", f_opt)
@@ -826,14 +853,18 @@ def log_problem_metadata(
         entry = _bbob_2013_configs[base_name]
         seed = entry.get("seed", 0)
         x_opt_preview = problem.x_opt[: min(5, dim)]
-        logger.info(
-            f"• BBOB problem '{pname}' (implemented): dim={dim}, bounds=[{lb},{ub}], seed={seed}, f_opt={f_opt}"
-        )
+        if seed is not None:
+            logger.info(
+                f"• BBOB problem '{pname}': dim={dim}, bounds=[{lb},{ub}], seed={seed}, f_opt={f_opt}, x_opt={x_opt_str}")
+        else:
+            logger.info(
+                f"• BBOB problem '{pname}': dim={dim}, bounds=[{lb},{ub}], f_opt={f_opt}, x_opt={x_opt_str}"
+            )
+
         mlflow.log_param(f"{pname}_dim", dim)
         mlflow.log_param(f"{pname}_bounds", f"[{lb},{ub}]")
         mlflow.log_param(f"{pname}_seed", seed)
         mlflow.log_param(f"{pname}_fopt", f_opt)
-        mlflow.log_param(f"{pname}_xopt_0_to_4", str(list(x_opt_preview)))
 
         artifact_dir = output_dir or os.getcwd()
         os.makedirs(artifact_dir, exist_ok=True)

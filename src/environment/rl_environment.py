@@ -251,34 +251,64 @@ class RLEnvironment(Environment):
 
     def apply_hyperparameters(self, new_hyperparameters: Dict[str, Any]) -> None:
         """
-        Apply the specified hyperparameter values to the algorithm.
+        Apply the specified hyperparameters to the current algorithm instance.
 
-        Args:
-            new_hyperparameters (Dict[str, Any]): Hyperparameters to be applied.
+        Behavior:
+        - If the algorithm exposes `apply_control(...)` (e.g., CLPSO), prefer using it so
+          internal side effects are handled correctly (exemplar re-sampling when a/b/pc_shift change).
+        - Preserve existing special cases for DE/ES.
+        - Fallback to setattr for any remaining keys.
         """
-        for key, value in new_hyperparameters.items():
+        if not new_hyperparameters:
+            return
+
+        # 1) Prefer CLPSO's apply_control when available (exact key names are used by the CLPSO class).
+        clpso_keys = {
+            "inertia_weight",
+            "acceleration_coefficient",
+            "refreshing_gap",
+            "a",
+            "b",
+            "pc_shift",
+            "vmax_factor",
+            "reflection_damping",
+        }
+        if hasattr(self.algorithm, "apply_control"):
+            ctrl = {k: v for k, v in new_hyperparameters.items() if k in clpso_keys}
+            if ctrl:
+                # This triggers proper internal updates (e.g., exemplar refresh).
+                self.algorithm.apply_control(ctrl)
+                # Remove handled keys to avoid double-applying via setattr below.
+                new_hyperparameters = {k: v for k, v in new_hyperparameters.items() if k not in clpso_keys}
+
+        # 2) Existing DE/ES special cases (kept as-is).
+        for key, value in list(new_hyperparameters.items()):
             if key == "strategy_parameters":
-                self.algorithm.external_sigma_control = True
-                self.algorithm.strategy_parameters[:] = format_strategy_parameters(
-                    value, self.algorithm.strategy_parameters
-                )
-                continue
+                # ES external sigma control
+                if hasattr(self.algorithm, "external_sigma_control") and hasattr(self.algorithm, "strategy_parameters"):
+                    self.algorithm.external_sigma_control = True
+                    self.algorithm.strategy_parameters[:] = format_strategy_parameters(
+                        value, self.algorithm.strategy_parameters
+                    )
+                # Remove to avoid falling through to setattr.
+                new_hyperparameters.pop(key, None)
             elif key == "differential_weights":
+                # DE differential weights formatting
                 diff_num = getattr(self.algorithm, "differential_number", None)
-                if diff_num is None:
-                    logger.info(
-                        "Warning: algorithm has no 'differential_number'; skipping differential_weights."
-                    )
-                    continue
-                formatted = format_differential_weights(value, diff_num)
-                setattr(self.algorithm, "differential_weights", formatted)
-            else:
-                if not hasattr(self.algorithm, key):
-                    logger.info(
-                        f"Warning: '{key}' is not an attribute of the algorithm."
-                    )
-                    continue
+                if diff_num is not None:
+                    formatted = format_differential_weights(value, diff_num)
+                    setattr(self.algorithm, "differential_weights", formatted)
+                # Remove to avoid falling through to setattr.
+                new_hyperparameters.pop(key, None)
+
+        # 3) Generic fallback for any remaining keys.
+        for key, value in new_hyperparameters.items():
+            if hasattr(self.algorithm, key):
                 setattr(self.algorithm, key, value)
+            else:
+                # Optional: log or ignore unknown keys
+                # logger.info(f"Warning: '{key}' is not an attribute of the algorithm.")
+                pass
 
     def decode_action(self, action: Dict[str, int]) -> Dict[str, float]:
         """

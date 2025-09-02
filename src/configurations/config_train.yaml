@@ -21,52 +21,139 @@ train_problems:
   problems:
     - name: "bbob_2013_attractive_sector"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "schwefel"
       dims: [5, 10, 15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_buche_rastrigin"
       dims: [5]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "ackley"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_bent_cigar"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_sharp_ridge"
       dims: [5]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_different_powers"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "rastrigin"
       dims: [15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "rosenbrock"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "sphere"
       dims: [15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "noisy_sphere"
       dims: [15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "griewank"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "schaffer"
       dims: [10]
-
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
 
 test_problems:
   problems:
     - name: "bbob_2013_attractive_sector"
       dims: [5]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_buche_rastrigin"
       dims: [5, 10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_bent_cigar"
       dims: [5, 15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_sharp_ridge"
       dims: [5]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "bbob_2013_different_powers"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "rastrigin"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "rosenbrock"
       dims: [15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "schwefel"
       dims: [10]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
     - name: "ackley"
       dims: [15]
+      instances:
+        - id: "default"
+          transforms:
+            enabled: false
 
 
 differential_evolution:
@@ -117,7 +204,7 @@ action_space:
 
 rl_environment:
   num_generations_per_iteration: 10
-  max_generations: 5000 # Upper bound of number of generations
+  max_generations: 3000 # Upper bound of number of generations
   max_number_generations_per_episode: 3000 # Number of steps per episode (this will limit each execution for each problem)
   reward_type: "combined_increment_with_binary"
   omega: 0.5
@@ -169,3 +256,32 @@ evolutionary_strategies:
   recombination_strategy_strategy: "averaged_intermediate"
   survivor_strategy: "mu+lambda"
   external_sigma_control: true
+
+particle_swarm_optimization:
+  population_size: 100
+  inertia_weight: 0.9
+  acceleration_coefficient: 1.8
+  refreshing_gap: 20
+  a: 0.05
+  b: 0.45
+  pc_shift: 0.0
+  vmax_factor: 0.30
+  reflection_damping: 0.5
+
+heuristic_clpso:
+  history_window: 30
+  stagnation_patience: 80
+  shock_length: 15
+  smooth: 0.35
+  w_min: 0.40
+  w_max: 0.95
+  c_min: 1.20
+  c_max: 2.50
+  pc_shift_min: -0.30
+  pc_shift_max: 0.30
+  vmax_min: 0.10
+  vmax_max: 0.50
+  div_low: 0.05
+  div_high: 0.15
+  sr_low: 0.10
+  sr_high: 0.40

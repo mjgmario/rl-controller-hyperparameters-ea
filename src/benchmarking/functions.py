@@ -1,10 +1,222 @@
 import math
-from typing import Callable, Dict, List, Tuple
-
+from typing import Callable, Dict, List, Tuple, Optional
+from dataclasses import dataclass
+import hashlib
 import numpy as np
 from numpy.linalg import qr
-
 from benchmarking.optimization_problem import OptimizationProblem
+
+def _stable_int_seed(*parts: object, base: int = 0) -> int:
+    """
+    Produce a stable 31-bit non-negative integer seed from arbitrary input parts.
+
+    This is deterministic across runs and processes: the same inputs always yield
+    the same seed. Useful when explicit seeds are not provided but reproducible
+    defaults are desired.
+
+    Args:
+        *parts (object): Components used to derive the seed. Each element will be
+            stringified, concatenated with '|', and hashed with SHA-256.
+        base (int, optional): A non-negative offset added to the hashed value.
+            Defaults to 0.
+
+    Returns:
+        int: A non-negative integer in the range
+            [base, base + (2**31 - 2)], suitable for seeding PRNGs that expect
+            31-bit seeds.
+
+    Notes:
+        - The construction uses the first 8 bytes of the SHA-256 digest and
+          reduces modulo (2**31 - 1) to stay within 31 bits.
+        - If you require a strictly positive seed, choose a positive `base`.
+    """
+    msg = "|".join(map(str, parts)).encode("utf-8")
+    h = hashlib.sha256(msg).digest()
+    return base + (int.from_bytes(h[:8], "little") % (2**31 - 1))
+
+
+@dataclass
+class _Transforms:
+    """
+    Bundle of optional affine transforms applied to inputs/outputs of a function.
+
+    The intended semantics are:
+        - Input shift:        x -> x - shift
+        - Output scaling:     y -> output_scale * y
+        - Output translation: y -> y + value_offset
+
+    Attributes:
+        shift (Optional[np.ndarray]): Vector subtracted from inputs prior to
+            evaluation (i.e., `x - shift`). If None, no input shift is applied.
+        output_scale (float): Multiplicative factor applied to scalar outputs.
+            Defaults to 1.0 (no scaling).
+        value_offset (float): Additive constant applied to scalar outputs after
+            scaling. Defaults to 0.0 (no offset).
+        stable_label (Optional[str]): Optional stable identifier describing the
+            transform settings (e.g., for logging or reproducibility metadata).
+    """
+    shift: Optional[np.ndarray] = None      # x -> x - shift
+    output_scale: float = 1.0               # y -> output_scale * y
+    value_offset: float = 0.0               # y -> y + value_offset
+    stable_label: Optional[str] = None
+
+
+def _parse_shift(cfg: Optional[dict], dim: int, seed: int) -> Optional[np.ndarray]:
+    """
+    Parse and construct a shift vector from a configuration dictionary.
+
+    Supported configurations:
+        - {"type": "vector", "value": <array_like>}:
+            Uses the provided vector. If its length is less than `dim`, the tail
+            is padded by repeating the last element. If absent, defaults to zeros.
+        - {"type": "uniform", "low": L, "high": H, "seed": s}:
+            Samples a length-`dim` vector uniformly from [L, H] using the given
+            `seed` (falls back to the function's `seed` if not provided).
+
+    Args:
+        cfg (Optional[dict]): Shift configuration dictionary. If None or empty,
+            returns None (no shift).
+        dim (int): Dimensionality of the desired shift vector.
+        seed (int): Seed used when sampling a uniform shift if `cfg["seed"]`
+            is not specified.
+
+    Returns:
+        Optional[np.ndarray]: A NumPy array of shape (dim,) representing the
+            shift vector, or None if no shift is configured.
+
+    """
+    if not cfg:
+        return None
+    t = cfg.get("type", "vector")
+    if t == "vector":
+        v = np.array(cfg.get("value", np.zeros(dim)), dtype=float)
+        if v.shape[0] != dim:
+            v = np.pad(v, (0, dim - len(v)), mode="edge")
+        return v
+    if t == "uniform":
+        low = float(cfg.get("low", -1.0))
+        high = float(cfg.get("high", 1.0))
+        rng = np.random.RandomState(int(cfg.get("seed", seed)))
+        return rng.uniform(low, high, size=dim)
+    raise ValueError(f"Unknown shift.type '{t}'")
+
+
+def _build_transforms_for(label: str, dim: int, transforms_cfg: Optional[dict]) -> Optional[_Transforms]:
+    """
+    Build a compact transform descriptor used to compose the final objective.
+
+    The resulting composed function will be:
+        g(x) = output_scale * base_fn(x - shift) + value_offset
+
+    Args:
+        label: Stable label used for deterministic seeding.
+        dim: Problem dimensionality.
+        transforms_cfg: Dictionary with the optional keys:
+            - "shift": { "type": "vector" | "uniform", ... }
+            - "conditioning": scalar or {"gain": ...} (applied as output_scale)
+            - "output_scale": scalar (alias of conditioning)
+            - "value_offset": scalar added to the output
+
+    Returns:
+        _Transforms or None if transforms are disabled.
+    """
+    if not transforms_cfg or transforms_cfg.get("enabled", True) is False:
+        return None
+
+    tr = dict(transforms_cfg)
+    stable_label = tr.get("_stable_label", label)
+    base = _stable_int_seed(stable_label, dim)
+
+    shift = _parse_shift(tr.get("shift"), dim, seed=_stable_int_seed(stable_label, dim, "shift", base=base))
+
+    if "conditioning" in tr:
+        cond = tr["conditioning"]
+        if isinstance(cond, dict):
+            output_scale = float(cond.get("gain", cond.get("scale", 1.0)))
+        else:
+            output_scale = float(cond)
+    else:
+        output_scale = float(tr.get("output_scale", 1.0))
+    if output_scale <= 0.0:
+        raise ValueError("conditioning/output_scale must be > 0")
+
+    value_offset = float(tr.get("value_offset", 0.0))
+
+    return _Transforms(
+        shift=shift,
+        output_scale=output_scale,
+        value_offset=value_offset,
+        stable_label=stable_label,
+    )
+
+
+def _apply_input(x: np.ndarray, T: _Transforms) -> np.ndarray:
+    """
+    Apply the input-domain transform to the query point.
+
+    Effect:
+        x -> x - shift
+    """
+    return x - T.shift if T.shift is not None else x
+
+
+def _wrap_output(fn: Callable[[np.ndarray], float], T: _Transforms) -> Callable[[np.ndarray], float]:
+    """
+    Wrap an objective with output-domain transforms.
+
+    Effect:
+        y -> output_scale * y + value_offset
+    """
+    if T.output_scale == 1.0 and T.value_offset == 0.0:
+        return fn
+    return lambda x: float(T.output_scale * fn(x) + T.value_offset)
+
+
+def _compose_objective_with_transforms(
+    base_fn: Callable[[np.ndarray], float],
+    label: str,
+    dim: int,
+    transforms_cfg: Optional[dict],
+    base_xopt: Optional[np.ndarray],
+    base_fopt: float,
+) -> Tuple[Callable[[np.ndarray], float], Optional[np.ndarray], float]:
+    """
+    Compose the final objective with input/output transforms and map the optimum.
+
+    Composition:
+        g(x) = output_scale * base_fn(x - shift) + value_offset
+
+    Optimum mapping:
+        x_opt' = x_opt + shift
+        f_opt' = output_scale * f_opt + value_offset
+
+    Args:
+        base_fn: Original objective f.
+        label: Stable label used for seeding transforms.
+        dim: Dimensionality.
+        transforms_cfg: Transform configuration (see _build_transforms_for).
+        base_xopt: Known optimizer of f (may be None).
+        base_fopt: Known optimal value of f.
+
+    Returns:
+        (g, x_opt', f_opt') as (callable, np.ndarray|None, float).
+    """
+    T = _build_transforms_for(label, dim, transforms_cfg)
+    if T is None:
+        return base_fn, base_xopt, base_fopt
+
+    def transformed(x: np.ndarray) -> float:
+        return base_fn(_apply_input(x, T))
+
+    wrapped = _wrap_output(transformed, T)
+
+    x_star = base_xopt.copy() if base_xopt is not None else None
+    if x_star is not None and T.shift is not None:
+        x_star = x_star + T.shift
+
+    f_star = float(T.output_scale * base_fopt + T.value_offset)
+    return wrapped, x_star, f_star
+
 
 # ————— Classical problems —————
 _basic_configs = {
@@ -499,7 +711,6 @@ for name, fn in _fn_name_map.items():
     def make_objective(func, x_opt_vec, f_opt_val, s):
         def objective(x: np.ndarray) -> float:
             return func(x, x_opt=x_opt_vec, f_opt=f_opt_val, seed=s)
-
         return objective
 
     bbob_callable = make_objective(fn, x_opt, f_opt, seed)
@@ -514,7 +725,6 @@ for name, fn in _fn_name_map.items():
         "seed": seed,
     }
 
-
 _ALL_PROBLEM_CONFIGS = {**_basic_configs, **_bbob_2013_configs}
 
 
@@ -523,19 +733,23 @@ def create_problems(
     epsilon: float = 1e-4,
     override_dims: Dict[str, int] = None,
     override_bounds: Dict[str, Tuple[float, float]] = None,
+    transforms: Optional[dict] = None,
 ) -> Dict[str, OptimizationProblem]:
     """
-    Build a dictionary of OptimizationProblem instances from a list of names.
+    Build OptimizationProblem dict from names.
 
-    If a name starts with "bbob_2013_", we
-    regenerate x_opt and f_opt at exactly the requested dimension.
+    If `transforms` is provided, the composed function is:
+        g(x) = output_scale * base_fn(x - shift) + value_offset
+
+    Optimum mapping:
+        x_opt' = x_opt + shift
+        f_opt' = output_scale * f_opt + value_offset
     """
     override_dims = override_dims or {}
     override_bounds = override_bounds or {}
     result: Dict[str, OptimizationProblem] = {}
 
     for pname in names:
-        # ——— Classical problems ———
         if pname in _basic_configs:
             entry = _basic_configs[pname]
             dim = override_dims.get(pname, entry["default_dim"])
@@ -543,63 +757,74 @@ def create_problems(
             func: Callable[[np.ndarray], float] = entry["func"]
             f_opt = float(entry["opt"])
             bounds_array = np.tile((lb, ub), (dim, 1))
+            base_xopt = entry["opt_point"](dim) if "opt_point" in entry else None
+
+            seed_label = transforms.get("_stable_label", pname) if transforms else pname
+            wrapped_fn, mapped_xopt, mapped_fopt = _compose_objective_with_transforms(
+                base_fn=func,
+                label=seed_label,
+                dim=dim,
+                transforms_cfg=transforms,
+                base_xopt=base_xopt,
+                base_fopt=f_opt,
+            )
 
             opt = OptimizationProblem(
-                objective_function=func,
+                objective_function=wrapped_fn,
                 bounds=bounds_array,
                 maximize=False,
-                target_value=f_opt,
+                target_value=mapped_fopt,
                 epsilon=float(epsilon),
+                x_opt=mapped_xopt,
             )
             result[pname] = opt
             continue
 
-        # ——— BBOB‐2013 problems ———
         if pname.startswith("bbob_2013_"):
-            # decide final dimension
             dim = override_dims.get(pname, _default_dim_bbob)
-            lb, ub = override_bounds.get(
-                pname, _bounds_overrides.get(pname, (-5.0, 5.0))
-            )
+            lb, ub = override_bounds.get(pname, _bounds_overrides.get(pname, (-5.0, 5.0)))
 
-            # pick a seed
             seed = _seeds.get(pname, 0)
-
-            # regenerate x_opt, f_opt at this dimension
             inst = generate_bbob_instance(dim, seed)
             x_opt = inst["x_opt"]
             f_opt = inst["f_opt"]
 
-            # pick correct base function
             base_fn = _fn_name_map.get(pname, None)
 
             if base_fn is not None:
-                # wrap it so that x_opt/f_opt/seed are baked in
                 def make_objective(func, x_opt_vec, f_opt_val, s):
                     def objective(x: np.ndarray) -> float:
                         return func(x, x_opt=x_opt_vec, f_opt=f_opt_val, seed=s)
-
                     return objective
-
                 bbob_callable = make_objective(base_fn, x_opt, f_opt, seed)
             else:
-                # If unimplemented (e.g. weierstrass was None in map), use a dummy stub:
                 def bbob_callable(x: np.ndarray) -> float:
                     return 0.0
 
             bounds_array = np.tile((lb, ub), (dim, 1))
+            base_xopt = x_opt.copy()
+
+            seed_label = transforms.get("_stable_label", pname) if transforms else pname
+            wrapped_fn, mapped_xopt, mapped_fopt = _compose_objective_with_transforms(
+                base_fn=bbob_callable,
+                label=seed_label,
+                dim=dim,
+                transforms_cfg=transforms,
+                base_xopt=base_xopt,
+                base_fopt=float(f_opt),
+            )
+
             opt = OptimizationProblem(
-                objective_function=bbob_callable,
+                objective_function=wrapped_fn,
                 bounds=bounds_array,
                 maximize=False,
-                target_value=float(f_opt),
+                target_value=mapped_fopt,
                 epsilon=float(epsilon),
-                x_opt=x_opt,
+                x_opt=mapped_xopt,
             )
             result[pname] = opt
             continue
 
-        # ——— Unknown problem name ———
         raise ValueError(f"Unknown problem name '{pname}' in create_problems().")
 
     return result
