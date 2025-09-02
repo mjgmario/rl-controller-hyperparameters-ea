@@ -13,6 +13,7 @@ import yaml
 
 from benchmarking.functions import create_problems
 from benchmarking.optimization_problem import OptimizationProblem
+from controllers.heuristic_clpso_controller import HeuristicCLPSOController
 from controllers.no_action_controlller import NoOpController
 from controllers.pop_de_controller import PopDEController
 from controllers.random_controller import RandomController
@@ -24,6 +25,7 @@ from evolutionary_algorithms.differential_evolution import (
     DifferentialEvolutionOptimizer,
 )
 from evolutionary_algorithms.evolutionary_strategies import EvolutionaryStrategies
+from evolutionary_algorithms.pso import ParticleSwarmOptimizer
 from utils import constants
 from utils.utils_results import (
     collect_kpis_and_results,
@@ -119,7 +121,7 @@ class ExperimentManager:
         self.results_dir = self.cfg["experiment"].get("results_dir", "../results")
         self.execution_tag = self.cfg["experiment"].get(
             "execution_tag"
-        )  # e.g. 'experimentacion_1'
+        )
 
         self.agent_cfg.get("config", {})["max_episode_timesteps"] = self.rl_cfg.get(
             "max_number_generations_per_episode", constants.MAX_GENERATIONS
@@ -149,8 +151,6 @@ class ExperimentManager:
         with mlflow.start_run(run_name="global_run"):
             for k, v in self.mlflow_tags.items():
                 mlflow.set_tag(k, v)
-            for pname, problem in self.problems.items():
-                log_problem_metadata(pname, problem)
             self._run_phase(self.problems, self.mode)
 
         # Save combined history
@@ -266,6 +266,24 @@ class ExperimentManager:
                 window_r=es_cfg.get("window_r", 10),
                 external_sigma_control=es_cfg.get("external_sigma_control", False),
             )
+        elif self.algo_type == "pso":
+            pso_cfg = self.cfg.get("particle_swarm_optimization", {})
+
+            algo = ParticleSwarmOptimizer(
+                problem=problem,
+                population_size=int(pso_cfg.get("population_size", 100)),
+                inertia_weight=float(pso_cfg.get("inertia_weight", 0.7)),
+                acceleration_coefficient=float(pso_cfg.get("acceleration_coefficient", 1.8)),
+                refreshing_gap=int(pso_cfg.get("refreshing_gap", 20)),
+                a=float(pso_cfg.get("a", 0.05)),
+                b=float(pso_cfg.get("b", 0.45)),
+                pc_shift=float(pso_cfg.get("pc_shift", 0.0)),
+                vmax_factor=pso_cfg.get("vmax_factor", 0.3),
+                reflection_damping=float(pso_cfg.get("reflection_damping", 0.5)),
+                max_number_generation=self.rl_cfg.get(
+                    "max_generations", constants.MAX_GENERATIONS
+                ),
+            )
         else:
             de_cfg = self.de_cfg
             algo = DifferentialEvolutionOptimizer(
@@ -325,6 +343,15 @@ class ExperimentManager:
                 method=self.controller_type,  # jade|shade
                 c=self.cfg["popde"].get("c", 0.1),
                 history_size=self.cfg["popde"].get("history_size", 5),
+                max_number_generations_per_episode=self.rl_cfg.get(
+                    "max_number_generations_per_episode",
+                    constants.MAX_GENERATIONS,
+                ),
+            )
+        if self.controller_type == "heuristic_clpso":
+            return HeuristicCLPSOController(
+                environment=env,
+                cfg=self.cfg.get("heuristic_clpso", {}),
                 max_number_generations_per_episode=self.rl_cfg.get(
                     "max_number_generations_per_episode",
                     constants.MAX_GENERATIONS,
