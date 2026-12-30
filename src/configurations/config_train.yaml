@@ -1,6 +1,7 @@
-# configurations/config_train.yaml
+# Base configuration of an experiment. Every parameter is described in README.md.
 
 mlflow:
+  enabled: false  # Set to true to enable MLflow tracking
   experiment_name: "DE_RL_Tuning_Simple"
   tracking_uri: null
   tags:
@@ -8,153 +9,92 @@ mlflow:
     team: "opt-rl"
 
 experiment:
-  random_seed: 42
   history_path: "history_all_simple.pkl"
   results_dir: "./results_training"
-  runs_per_problem: 20
-  execution_tag: "exp_rl"
+  execution_tag: "exp_rl_intra"
 
-problem:
-  epsilon: 1e-3
+bbob:
+  family: "3"
+  dimension: 10
 
-train_problems:
-  problems:
-    - name: "bbob_2013_attractive_sector"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "schwefel"
-      dims: [5, 10, 15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_buche_rastrigin"
-      dims: [5]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "ackley"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_bent_cigar"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_sharp_ridge"
-      dims: [5]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_different_powers"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "rastrigin"
-      dims: [15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "rosenbrock"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "sphere"
-      dims: [15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "noisy_sphere"
-      dims: [15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "griewank"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "schaffer"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
+  families:
+    "1":  # Separable
+      functions:
+        - bbob_2013_sphere
+        - bbob_2013_ellipsoidal
+        - bbob_2013_rastrigin
+        - bbob_2013_buche_rastrigin
+        - bbob_2013_linear_slope
 
-test_problems:
-  problems:
-    - name: "bbob_2013_attractive_sector"
-      dims: [5]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_buche_rastrigin"
-      dims: [5, 10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_bent_cigar"
-      dims: [5, 15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_sharp_ridge"
-      dims: [5]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "bbob_2013_different_powers"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "rastrigin"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "rosenbrock"
-      dims: [15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "schwefel"
-      dims: [10]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
-    - name: "ackley"
-      dims: [15]
-      instances:
-        - id: "default"
-          transforms:
-            enabled: false
+    "2":  # Low / moderate conditioning
+      functions:
+        - bbob_2013_attractive_sector
+        - bbob_2013_step_ellipsoidal
+        - bbob_2013_rosenbrock_original
+        - bbob_2013_rosenbrock_rotated
 
+    "3":  # High conditioning, unimodal
+      functions:
+        - bbob_2013_ellipsoidal_rotated
+        - bbob_2013_discus
+        - bbob_2013_bent_cigar
+        - bbob_2013_sharp_ridge
+        - bbob_2013_different_powers
+
+    "4":  # Multi-modal, adequate global structure
+      functions:
+        - bbob_2013_rastrigin_rotated      # f15
+        - bbob_2013_weierstrass            # f16
+        - bbob_2013_schaffers_f7           # f17
+        - bbob_2013_schaffers_f7_illcond   # f18
+        - bbob_2013_griewank_rosenbrock    # f19
+
+    "5":  # Multi-modal, weak global structure
+      functions:
+        - bbob_2013_schwefel               # f20
+        - bbob_2013_gallagher_101          # f21
+        - bbob_2013_gallagher_21           # f22
+        - bbob_2013_katsuura               # f23
+        - bbob_2013_lunacek_birastrigin    # f24
+
+  split:
+    test_functions: 2 # Train function number can be inferred from test number
+
+  instances_per_problem:
+    train: 5
+    test: 5
+
+  seeds:
+    instance_generation_train: 1234
+    instance_generation_test: 5678
+    shuffle_generation_train: 9999
+    algorithm_generation_train: 2222
+    algorithm_generation_test: 2225
+    # Dedicated seed for re-evaluating the trained policy on the train instances.
+    # Kept distinct from algorithm_generation_train so the re-evaluation does not
+    # reuse the seeds consumed during training rollouts.
+    algorithm_generation_train_eval: 3333
+
+  # When true, after the normal test-evaluation phase the trained policy is
+  # re-evaluated on the (reproducible) train instances using the same protocol
+  # as the test phase (testing_repetitions_per_instance, same generation budget).
+  evaluate_on_train_instances: true
+
+  training_epochs: 20
+
+  testing_repetitions_per_instance: 20
+
+  max_generations_test_per_execution: 10000 # Upper bound of number of generations test
+  max_steps_per_episode_training: 300 # Steps limit per train instance (used if train_limit_mode: "steps")
+  train_limit_mode: "generations"  # "steps" to limit by steps, "generations" to limit by same generations as test
+
+problem_epsilon: 1e-3
+log_training_plots: False
+log_test_plots: False  # Disabled by default to save memory; set to True to generate test plots/artifacts
+save_artifacts: False  # Disabled by default; set to True to save history.pkl and best_individual_exec.json
+# When True, write only the log and the last agent checkpoint: no histories, metadata files
+# or configuration snapshot. Recommended when several experiments run at the same time.
+minimal_save: True
 
 differential_evolution:
   population_size: 100
@@ -165,32 +105,8 @@ differential_evolution:
   recombination_strategy: "binomial"
   differentials_weights_strategy: "given"
 
-
-# action_space:
-#   hyperparameters:
-#     differential_weights:
-#       range: [0.0, 1.0]
-#       continuous: true
-#     crossover_probability:
-#       range: [0.0, 1.0]
-#       continuous: true
-#     base_index_strategy:
-#       values:
-#         - "rand"
-#         - "better"
-#         - "target-to-best"
-#         - "best"
-#     recombination_strategy:
-#       values:
-#         - "binomial"
-#         - "exponential"
-#   controllable_parameters:
-#     - differential_weights
-#     - crossover_probability
-#     - base_index_strategy
-#     - recombination_strategy
-#  epsilon: 0.01
-
+# Add `continuous: true` to a hyperparameter to select its value directly (required by the
+# jade and shade controllers). Without it, the range is split into intervals of width epsilon.
 action_space:
   hyperparameters:
     differential_weights:
@@ -204,12 +120,13 @@ action_space:
 
 rl_environment:
   num_generations_per_iteration: 10
-  max_generations: 3000 # Upper bound of number of generations
-  max_number_generations_per_episode: 3000 # Number of steps per episode (this will limit each execution for each problem)
   reward_type: "combined_increment_with_binary"
   omega: 0.5
   ref_window: 5
   time_scale: 1.0
+  reward_clipping: null   # null or "tanh"
+  mh_alpha: 0.6           # multi-horizon: weight for short-term signal
+  mh_k: 5                 # multi-horizon: steps back for long-term
   observables:
     - generation_log
     - average_pop_fitness
@@ -232,17 +149,16 @@ agent:
   config:
     batch_size: 32
     learning_rate: 0.001
+    entropy_regularization: 0.0  # 0.0 = disabled, 0.01 = moderate exploration
   pretrained_dir: null
 
-controller_type: "rl"        # jade | shade | rl | random | noop | rechenberg
-train:
-  episodes_per_problem: 1          # Number of episodes during training
+controller_type: "rl"        # jade | shade | rl | random | noop | rechenberg | heuristic_clpso
 
 popde:
   c: 0.1            # learning rate factor for the mean
   history_size: 5   # only used by SHADE; ignored by JADE
 
-algorithm: "de"          # "de" by default | "es"
+algorithm: "de"          # "de" by default | "es" | "pso"
 
 evolutionary_strategies:
   mu: 30

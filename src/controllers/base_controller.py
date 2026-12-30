@@ -1,3 +1,5 @@
+"""Base class of the hyperparameter controllers."""
+
 import os
 import pickle
 from typing import Any, Dict, List, Optional
@@ -24,6 +26,9 @@ class BaseController:
     def get_state(self) -> Optional[Dict[str, Any]]:
         """
         Return the current observable state from the environment, if available.
+
+        Returns:
+            Optional[Dict[str, Any]]: State, or None if the environment does not expose it.
         """
         if hasattr(self.env, "get_state"):
             return self.env.get_state()
@@ -34,6 +39,9 @@ class BaseController:
         Capture current values of all controllable hyperparameters from self.env.algorithm.
         Converts numpy arrays to float or list of floats, single-element lists to float, etc.
         Returns an empty dict if no action_space or algorithm is present.
+
+        Returns:
+            Dict[str, Any]: Current value of every controllable hyperparameter.
         """
         snapshot: Dict[str, Any] = {}
         if not hasattr(self.env, "action_space") or not hasattr(self.env, "algorithm"):
@@ -68,12 +76,16 @@ class BaseController:
                 snapshot[param] = float(val)
             else:
                 snapshot[param] = val
+
         return snapshot
 
-    def record_step(self, **kwargs) -> None:
+    def record_step(self, **kwargs: Any) -> None:
         """
         Append a dictionary of step-related data into self.history.
         Example kwargs keys: 'episode', 'step', 'state', 'action', 'hyperparameters', 'reward', 'done'
+
+        Args:
+            **kwargs (Any): Fields of the step.
         """
         self.history.append(kwargs)
 
@@ -91,11 +103,16 @@ class BaseController:
     def set_environment(self, new_env: Any) -> None:
         """
         Default environment swap: reassigns self.env. Subclasses may override for extra logic.
+
+        Args:
+            new_env (Any): Environment to use from now on.
         """
         self.env = new_env
 
-    def train(self, *args, **kwargs) -> List[Any]:
+    def train(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
+        """Run the training phase and return the recorded steps."""
         raise NotImplementedError("Subclasses must implement train().")
 
-    def infer(self, *args, **kwargs) -> List[Any]:
+    def infer(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
+        """Run one evaluation episode and return the recorded steps."""
         raise NotImplementedError("Subclasses must implement infer().")

@@ -1,8 +1,10 @@
+"""JADE and SHADE style adaptive controllers for Differential Evolution."""
+
 import logging
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-import os
 
 from controllers.base_controller import BaseController
 from utils import constants
@@ -16,8 +18,8 @@ class PopDEController(BaseController):
 
     Supports two adaptive DE variants:
 
-    * **JADE** – Global DE with optional external archive (Zhang & Sanderson, 2009)
-    * **SHADE** – Success‑History‑based Adaptive DE (Tanabe & Fukunaga, 2013)
+    * **JADE** – Global DE with optional external archive
+    * **SHADE** – Success‑History‑based Adaptive DE
 
     ----------------
     Implementation highlights
@@ -34,7 +36,7 @@ class PopDEController(BaseController):
     # ←––––––––––––––––– Constructor ––––––––––––––––→
     def __init__(
         self,
-        environment,
+        environment: Any,
         *,
         method: str = "jade",
         c: float = 0.1,
@@ -93,7 +95,7 @@ class PopDEController(BaseController):
         self,
         episodes: Optional[int] = 1,
         save_path: Optional[str] = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """
         Run one or more training episodes, adapting parameters.
@@ -118,7 +120,7 @@ class PopDEController(BaseController):
     def infer(
         self,
         max_steps: Optional[int] = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """
         Run a single inference episode without adapting parameters.

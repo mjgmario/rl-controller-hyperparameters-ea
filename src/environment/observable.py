@@ -1,8 +1,10 @@
+"""Observable metrics that make up the state seen by the RL agent."""
+
 import math
-from itertools import combinations
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
+from scipy.spatial.distance import pdist
 
 __all__ = [
     "GenerationLog",
@@ -15,6 +17,20 @@ __all__ = [
     "BestFitnessNorm",
     "AvgDistanceFromBest",
 ]
+
+
+def _max_distance(bounds: List[Tuple[float, float]]) -> float:
+    """
+    Normalization constant for distances inside the search domain.
+
+    Args:
+        bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+
+    Returns:
+        float: ||range|| * sqrt(D), where `range` holds the width of every dimension.
+    """
+    limits = np.asarray(bounds)
+    return np.linalg.norm(limits[:, 1] - limits[:, 0]) * math.sqrt(len(limits))
 
 
 class Observable:
@@ -30,7 +46,10 @@ class Observable:
     name: str
     min_val: float
     max_val: float
-    bins: int = None
+    bins: Optional[int] = None
+
+    def reset(self) -> None:
+        """Clear episode-dependent state. Stateless observables need no action."""
 
     def compute(
         self,
@@ -41,11 +60,31 @@ class Observable:
         generation: int,
         max_gen: int,
     ) -> float:
+        """
+        Compute the raw value of the metric.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         raise NotImplementedError
 
     def discretize(self, value: float) -> float:
         """
         Clamp the value to [min_val, max_val] and discretize if bins are defined.
+
+        Args:
+            value (float): Raw value returned by `compute`.
+
+        Returns:
+            float: Clamped value, or the bin index when `bins` is set.
         """
         v = min(max(value, self.min_val), self.max_val)
         if self.bins is None:
@@ -66,7 +105,16 @@ class GenerationLog(Observable):
     max_val = 1.0
     bins = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the log-scaled generation number."""
         return math.log(generation + 1, max_gen + 1)
 
 
@@ -82,11 +130,25 @@ class AveragePopFitness(Observable):
     max_val = 1.0
     bins = None
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Start without a reference value; it is set on the first call."""
         super().__init__()
+        self.initial_sum: Optional[float] = None
+
+    def reset(self) -> None:
+        """Forget the reference value of the previous episode."""
         self.initial_sum = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the total fitness relative to the first call of the episode."""
         total = float(np.sum(fitness))
         if self.initial_sum is None:
             self.initial_sum = total + 1e-12
@@ -107,7 +169,16 @@ class Entropy(Observable):
     max_val = 1.0
     bins = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the normalized entropy of the fitness distribution."""
         p = fitness.astype(float)
         total = p.sum()
         if total <= 0:
@@ -129,7 +200,16 @@ class StdFitness(Observable):
     max_val = 1.0
     bins = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the normalized standard deviation of the fitness."""
         sigma = float(np.std(fitness))
         f_max = float(np.max(fitness))
         f_min = float(np.min(fitness))
@@ -149,11 +229,24 @@ class FitnessImprovement(Observable):
     max_val = 1.0
     bins = None
 
-    def __init__(self, window: int = 1):
+    def __init__(self, window: int = 1) -> None:
+        """
+        Args:
+            window (int): Number of steps to look back.
+        """
         super().__init__()
         self.window = window
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the relative improvement of the best fitness over the window."""
         k = min(self.window, len(best_history) - 1)
         if k <= 0:
             return 0.0
@@ -175,11 +268,24 @@ class Stagnation(Observable):
     max_val = 1.0
     bins = None
 
-    def __init__(self, max_stag: int = 50):
+    def __init__(self, max_stag: int = 50) -> None:
+        """
+        Args:
+            max_stag (int): Number of stagnant steps that maps to 1.0.
+        """
         super().__init__()
         self.max_stag = max_stag
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the normalized number of steps without improvement."""
         count = 0
         N = len(best_history)
         for i in range(1, N):
@@ -203,21 +309,30 @@ class GenotypicDiversity(Observable):
     max_val = 1.0
     bins = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the normalized mean pairwise distance."""
         n, d = pop.shape
         if n < 2:
             return 0.0
-        ranges = np.array([b[1] - b[0] for b in bounds])
-        max_dist = np.linalg.norm(ranges) * math.sqrt(d)
-        dists = [np.linalg.norm(pop[i] - pop[j]) for i, j in combinations(range(n), 2)]
-        return float(np.mean(dists)) / (max_dist + 1e-12)
+
+        dists = pdist(pop, metric="euclidean")
+        return float(np.mean(dists)) / (_max_distance(bounds) + 1e-12)
 
 
 class BestFitnessNorm(Observable):
     """
     Normalized best fitness:
       f_best^norm = (f_best(0) - f_best(t)) / (f_best(0) + ε)
-    Starts at 1.0 and decreases as fitness improves (minimization).
+    The first call of an episode returns 1.0 and sets the reference; from then on the
+    value starts at 0.0 and grows towards 1.0 as fitness improves (minimization).
     """
 
     name = "best_fitness_norm"
@@ -225,11 +340,25 @@ class BestFitnessNorm(Observable):
     max_val = 1.0
     bins = None
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Start without a reference value; it is set on the first call."""
         super().__init__()
+        self.initial_best: Optional[float] = None
+
+    def reset(self) -> None:
+        """Forget the reference value of the previous episode."""
         self.initial_best = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the relative improvement of the best fitness since the first call."""
         curr = float(np.min(fitness))
         if self.initial_best is None:
             self.initial_best = curr + 1e-12
@@ -248,11 +377,19 @@ class AvgDistanceFromBest(Observable):
     max_val = 1.0
     bins = None
 
-    def compute(self, pop, fitness, best_history, bounds, generation, max_gen):
+    def compute(
+        self,
+        pop: np.ndarray,
+        fitness: np.ndarray,
+        best_history: List[float],
+        bounds: List[Tuple[float, float]],
+        generation: int,
+        max_gen: int,
+    ) -> float:
+        """Return the normalized mean distance to the best individual."""
         best_idx = int(np.argmin(fitness))
         best_ind = pop[best_idx]
         dists = np.linalg.norm(pop - best_ind, axis=1)
         mean_dist = float(np.mean(dists))
-        ranges = np.array([b[1] - b[0] for b in bounds])
-        max_dist = np.linalg.norm(ranges) * math.sqrt(pop.shape[1])
-        return mean_dist / (max_dist + 1e-12)
+
+        return mean_dist / (_max_distance(bounds) + 1e-12)

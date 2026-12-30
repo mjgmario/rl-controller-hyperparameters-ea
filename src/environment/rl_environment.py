@@ -1,3 +1,5 @@
+"""Tensorforce environment that exposes an evolutionary algorithm to a controller."""
+
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -13,7 +15,10 @@ from environment.observable import Observable
 from environment.observable_factory import ObservableFactory
 from environment.rewards import (
     binary_reward,
+    combined_fraction_reward,
     combined_increment_with_binary,
+    composite_reward,
+    multi_horizon_wrapper,
     parent_offspring_reward,
     population_reward,
     weighted_improvement_reward,
@@ -21,16 +26,6 @@ from environment.rewards import (
 from tensorforce.environments import Environment
 from utils import constants
 from utils.utils import format_differential_weights, format_strategy_parameters
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("experiment.log", mode="a"),
-    ],
-)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +44,9 @@ class RLEnvironment(Environment):
         omega (float): Weighting factor for population reward.
         ref_window (int): Reference window size for weighted improvement reward.
         time_scale (float): Scaling factor for time-sensitive rewards.
+        reward_clipping (Optional[str]): "tanh" to squash the reward, None to leave it as is.
+        mh_alpha (float): Weight of the short-term signal in multi-horizon rewards.
+        mh_k (int): Steps to look back for the long-term signal in multi-horizon rewards.
     """
 
     def __init__(
@@ -63,7 +61,32 @@ class RLEnvironment(Environment):
         omega: float = 0.5,
         ref_window: int = 5,
         time_scale: float = 1.0,
+        reward_clipping: Optional[str] = None,
+        mh_alpha: float = 0.6,
+        mh_k: int = 5,
     ) -> None:
+        """
+        Build the environment and reset the population of the algorithm.
+
+        Args:
+            algorithm (Any): Evolutionary algorithm to control.
+            action_space (Any): ActionSpace that maps agent actions to hyperparameters.
+            num_generations_per_iteration (int): Generations run per environment step.
+            max_generations (Optional[int]): Generation budget, used to normalize observables.
+            observables (Optional[List[Union[str, Observable]]]): Observables of the state;
+                all registered ones if None.
+            observables_config (Optional[Dict[str, Dict[str, Any]]]): Options per observable.
+            reward_type (str): One of "parent_offspring", "population_mean",
+                "population_max", "binary", "weighted_improvement",
+                "combined_increment_with_binary", "combined_fraction" or "composite".
+                The suffix "_mh" adds the multi-horizon wrapper to any of them.
+            omega (float): Weight of the population term in the population rewards.
+            ref_window (int): Reference window of "weighted_improvement".
+            time_scale (float): Scale of the parent-offspring improvement.
+            reward_clipping (Optional[str]): "tanh" or None.
+            mh_alpha (float): Short-term weight of the multi-horizon wrapper.
+            mh_k (int): Look-back steps of the multi-horizon wrapper.
+        """
         super().__init__()
         self.algorithm = algorithm
         self.action_space = action_space
@@ -79,6 +102,9 @@ class RLEnvironment(Environment):
         self.omega = omega
         self.ref_window = ref_window
         self.time_scale = time_scale
+        self.reward_clipping = reward_clipping
+        self.mh_alpha = mh_alpha
+        self.mh_k = mh_k
 
         # Observables setup
         default_names = list(ObservableFactory._registry.keys())
@@ -199,6 +225,9 @@ class RLEnvironment(Environment):
 
         Returns:
             Tuple[Dict[str, Any], bool, float]: (next_state, done_flag, reward)
+
+        Raises:
+            ValueError: If `reward_type` is unknown.
         """
         current_values: Dict[str, float] = {}
         for p in self.action_space.actions:
@@ -209,43 +238,62 @@ class RLEnvironment(Environment):
         params = self.action_space.sample_values(action, current_values=current_values)
         self.apply_hyperparameters(params)
 
-        # Record fitness before generation
-        pre = np.copy(self.algorithm.fitness_values)
+        # Record fitness before generation (MUST copy — run_generation modifies in-place)
+        pre = self.algorithm.fitness_values.copy()
 
         # Run evolution step(s)
-        done_flag = self.algorithm.run_generation(self.num_generations_per_iteration)
+        done = self.algorithm.run_generation(self.num_generations_per_iteration)
 
         # Record fitness after generation
-        post = np.copy(self.algorithm.fitness_values)
+        post = self.algorithm.fitness_values
         best_post = float(np.min(post))
         self.best_history.append(best_post)
 
+        # Pre-compute parent_offspring delta (reused by several reward types)
         delta = parent_offspring_reward(pre, post, time_scale=self.time_scale)
         self.delta_history.append(delta)
 
-        # Compute reward according to selected scheme
-        if self.reward_type == "parent_offspring":
-            reward = parent_offspring_reward(pre, post, time_scale=self.time_scale)
-        elif self.reward_type == "population_mean":
+        # Determine the effective reward type (strip _mh suffix for base computation)
+        reward_type = self.reward_type
+        is_mh = reward_type.endswith("_mh")
+        base_type = reward_type[:-3] if is_mh else reward_type
+
+        # Compute base reward according to selected scheme
+        if base_type == "parent_offspring":
+            reward = delta
+        elif base_type == "population_mean":
             reward = population_reward(pre, post, omega=self.omega, mode="mean")
-        elif self.reward_type == "population_max":
+        elif base_type == "population_max":
             reward = population_reward(pre, post, omega=self.omega, mode="max")
-        elif self.reward_type == "binary":
+        elif base_type == "binary":
             reward = binary_reward(self.best_history)
-        elif self.reward_type == "weighted_improvement":
+        elif base_type == "weighted_improvement":
             reward = weighted_improvement_reward(
                 self.delta_history, ref_window=self.ref_window
             )
-        elif self.reward_type == "combined_increment_with_binary":
+        elif base_type == "combined_increment_with_binary":
             reward = combined_increment_with_binary(
                 pre, post, self.best_history, self.time_scale
             )
+        elif base_type == "combined_fraction":
+            reward = combined_fraction_reward(
+                pre, post, self.best_history, self.time_scale
+            )
+        elif base_type == "composite":
+            reward = composite_reward(pre, post, self.best_history)
         else:
             raise ValueError(f"Unknown reward type: {self.reward_type}")
 
-        done = done_flag or (
-            self.algorithm.generation >= self.algorithm.max_number_generation
-        )
+        # Apply multi-horizon wrapper if requested
+        if is_mh:
+            reward = multi_horizon_wrapper(
+                reward, self.best_history, self.mh_alpha, self.mh_k
+            )
+
+        # Apply reward clipping if configured
+        if self.reward_clipping == "tanh":
+            reward = float(np.tanh(reward))
+
         next_state = self.get_state()
         return next_state, done, reward
 
@@ -258,6 +306,9 @@ class RLEnvironment(Environment):
           internal side effects are handled correctly (exemplar re-sampling when a/b/pc_shift change).
         - Preserve existing special cases for DE/ES.
         - Fallback to setattr for any remaining keys.
+
+        Args:
+            new_hyperparameters (Dict[str, Any]): Values to apply, keyed by attribute name.
         """
         if not new_hyperparameters:
             return
@@ -279,13 +330,17 @@ class RLEnvironment(Environment):
                 # This triggers proper internal updates (e.g., exemplar refresh).
                 self.algorithm.apply_control(ctrl)
                 # Remove handled keys to avoid double-applying via setattr below.
-                new_hyperparameters = {k: v for k, v in new_hyperparameters.items() if k not in clpso_keys}
+                new_hyperparameters = {
+                    k: v for k, v in new_hyperparameters.items() if k not in clpso_keys
+                }
 
         # 2) Existing DE/ES special cases (kept as-is).
         for key, value in list(new_hyperparameters.items()):
             if key == "strategy_parameters":
                 # ES external sigma control
-                if hasattr(self.algorithm, "external_sigma_control") and hasattr(self.algorithm, "strategy_parameters"):
+                if hasattr(self.algorithm, "external_sigma_control") and hasattr(
+                    self.algorithm, "strategy_parameters"
+                ):
                     self.algorithm.external_sigma_control = True
                     self.algorithm.strategy_parameters[:] = format_strategy_parameters(
                         value, self.algorithm.strategy_parameters
@@ -306,9 +361,7 @@ class RLEnvironment(Environment):
             if hasattr(self.algorithm, key):
                 setattr(self.algorithm, key, value)
             else:
-                # Optional: log or ignore unknown keys
-                # logger.info(f"Warning: '{key}' is not an attribute of the algorithm.")
-                pass
+                logger.debug("Ignoring unknown hyperparameter '%s'", key)
 
     def decode_action(self, action: Dict[str, int]) -> Dict[str, float]:
         """
@@ -320,7 +373,7 @@ class RLEnvironment(Environment):
         Returns:
             Dict[str, float]: Decoded continuous values.
         """
-        return self.action_space.sample_values(action)
+        return self.action_space.sample_values(action, current_values={})
 
     def reset(self) -> Dict[str, Any]:
         """
@@ -330,5 +383,13 @@ class RLEnvironment(Environment):
             Dict[str, Any]: Initial observation after reset.
         """
         self.algorithm.reset_population()
+
+        # Reset histories to match fresh population
+        self.best_history = [float(np.min(self.algorithm.fitness_values))]
+        self.delta_history = []
+
+        for obs in self.observables:
+            obs.reset()
+
         initial_state = self.get_state()
         return initial_state

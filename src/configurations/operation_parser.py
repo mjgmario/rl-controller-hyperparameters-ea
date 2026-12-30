@@ -1,8 +1,13 @@
+"""Parser of the `operations` blocks of the configuration."""
+
 from typing import Dict, List
+
 from configurations.operations import Operation
 
 
 class OperationParser:
+    """Converts configuration dictionaries into Operation objects."""
+
     @staticmethod
     def parse_operations(operations_config: List[Dict[str, float]]) -> List[Operation]:
         """

@@ -1,3 +1,5 @@
+"""Mapping between agent actions and hyperparameter values."""
+
 from typing import Any, Dict, List, Union
 
 from configurations.operation_parser import OperationParser
@@ -11,6 +13,8 @@ from environment.action_types import (
 
 
 class ActionSpace:
+    """Collection of the hyperparameters that the controller can modify."""
+
     def __init__(
         self,
         hyperparameters: Dict[str, Dict[str, Any]],

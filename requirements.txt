@@ -1,3 +1,8 @@
-pyyaml
-mlflow
-pytest
+# Python 3.9. Install Tensorforce from its repository as well, see README.md.
+tensorflow==2.12.1
+numpy==1.24.3
+scipy==1.13.1
+matplotlib==3.9.4
+numba==0.60.0
+mlflow==2.22.0
+pyyaml==6.0.2

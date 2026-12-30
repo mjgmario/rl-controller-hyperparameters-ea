@@ -2,7 +2,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
-from controllers.no_action_controlller import NoOpController
+from controllers.no_action_controller import NoOpController
 
 # ----------- Mocks -----------
 

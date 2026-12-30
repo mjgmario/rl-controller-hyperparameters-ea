@@ -1,21 +1,13 @@
+"""Baseline controller that keeps the hyperparameters fixed."""
+
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from controllers.base_controller import BaseController
 from environment.rl_environment import RLEnvironment
 from utils import constants
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("experiment.log", mode="a"),
-    ],
-)
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +25,14 @@ class NoOpController(BaseController):
     def __init__(
         self,
         environment: RLEnvironment,
-        num_generations_per_iteration,
-        max_number_generations_per_episode=constants.MAX_GENERATIONS,
+        num_generations_per_iteration: int,
+        max_number_generations_per_episode: int = constants.MAX_GENERATIONS,
     ) -> None:
         """
         Args:
             environment (RLEnvironment): The RL environment containing the algorithm.
+            num_generations_per_iteration (int): Generations run per step.
+            max_number_generations_per_episode (int): Generation budget of `infer`.
         """
         super().__init__(environment)
         self.alg = environment.algorithm
@@ -49,7 +43,9 @@ class NoOpController(BaseController):
             / environment.num_generations_per_iteration
         )
 
-    def train(self, episodes: int = 1, save_path: str = None) -> List[Dict[str, Any]]:
+    def train(
+        self, episodes: int = 1, save_path: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """
         Run training without hyperparameter tuning.
 
@@ -89,9 +85,9 @@ class NoOpController(BaseController):
             )
         return self.history
 
-    def infer(self, max_steps: int = None) -> List[Dict[str, Any]]:
+    def infer(self, max_steps: Optional[int] = None) -> List[Dict[str, Any]]:
         """
-        Run inference with no hyperparameter changes.
+        Run test with no hyperparameter changes.
 
         Args:
             max_steps (int, optional): Max number of steps to run. If None, run until `done`.
@@ -103,7 +99,7 @@ class NoOpController(BaseController):
         self.alg.reset_population()
         done = False
         step = 0
-        logger.info("======== DEBUG: Starting inference ========")
+        logger.info("======== Starting test ========")
         logger.info(f"Max Steps: {self.max_steps_per_episode}")
         while not done and step < self.max_steps_per_episode:
             state = self.get_state()

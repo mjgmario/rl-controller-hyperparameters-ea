@@ -1,0 +1,51 @@
+# Grid of experiments launched by experiment_orchestrator.py.
+#
+# Every group combines its rewards with its values of num_generations_per_iteration and with
+# all the values of max_generations, families and dimensions:
+#   proposed: 3 rewards x 3 x 3 x 5 x 2 = 270
+#   baseline: 5 rewards x 1 x 3 x 5 x 2 = 150
+#
+# Optional fields of a reward: clipping (null | tanh), entropy, mh_alpha and mh_k.
+
+max_generations: [3000, 6000, 10000]
+families: [1, 2, 3, 4, 5]
+dimensions: [10, 15]
+
+groups:
+  - category: proposed
+    num_generations_per_iteration: [1, 5, 10]
+    rewards:
+      - id: s1
+        label: R2
+        reward_type: combined_fraction
+      - id: s2
+        label: R1_MH1_eTh
+        reward_type: combined_increment_with_binary_mh
+        clipping: tanh
+        entropy: 0.01
+        mh_alpha: 0.7
+        mh_k: 3
+      - id: s3
+        label: R2_eTh
+        reward_type: combined_fraction
+        clipping: tanh
+        entropy: 0.01
+
+  - category: baseline
+    num_generations_per_iteration: [1]
+    rewards:
+      - id: l1
+        label: parent
+        reward_type: parent_offspring
+      - id: l2
+        label: pop_mean
+        reward_type: population_mean
+      - id: l3
+        label: pop_max
+        reward_type: population_max
+      - id: l4
+        label: binary
+        reward_type: binary
+      - id: l5
+        label: weighted
+        reward_type: weighted_improvement

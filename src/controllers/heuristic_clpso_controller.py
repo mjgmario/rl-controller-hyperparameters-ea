@@ -1,34 +1,30 @@
+"""Deterministic rule-based controller for CLPSO."""
+
 from __future__ import annotations
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
-import numpy as np
-from collections import deque
+
+import logging
 import os
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+import numpy as np
 
 from controllers.base_controller import BaseController
-import logging
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("experiment.log", mode="a"),
-    ],
-)
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class HeuristicCLPSOConfig:
     """
     Configuration for the deterministic, adaptive CLPSO controller (continuous-only).
     """
+
     # Statistics windows / thresholds
-    history_window: int = 30            # generations to compute recent success rate
-    stagnation_patience: int = 80       # gens without gbest improvement before "shock"
-    shock_length: int = 15              # gens while shock mode remains active
+    history_window: int = 30  # generations to compute recent success rate
+    stagnation_patience: int = 80  # gens without gbest improvement before "shock"
+    shock_length: int = 15  # gens while shock mode remains active
 
     # Output smoothing (EMA on actions)
     smooth: float = 0.35
@@ -91,20 +87,24 @@ class HeuristicCLPSOController(BaseController):
         gen_budget = (
             max_number_generations_per_episode
             if max_number_generations_per_episode is not None
-            else getattr(self.env, "max_generations", getattr(self.env.algorithm, "max_number_generation", 3000))
+            else getattr(
+                self.env,
+                "max_generations",
+                getattr(self.env.algorithm, "max_number_generation", 3000),
+            )
         )
         self.max_steps_per_episode = int(max(1, gen_budget // max(1, gens_per_step)))
 
         # Internal stats
-        self._gbest_history = deque(maxlen=self.cfg.history_window)
+        self._gbest_history: Deque[float] = deque(maxlen=self.cfg.history_window)
         self._last_gbest = float("inf")
         self._no_improve = 0
         self._shock_until = -1  # generation index until shock ends
 
         # Smoothed action outputs (continuous only)
         algo = self.env.algorithm
-        self._w = float(getattr(algo, "w", 0.9))
-        self._c = float(getattr(algo, "c", 1.8))
+        self._w = float(getattr(algo, "inertia_weight", 0.9))
+        self._c = float(getattr(algo, "acceleration_coefficient", 1.8))
         self._pc_shift = float(getattr(algo, "pc_shift", 0.0))
         self._vmax = float(getattr(algo, "vmax_factor", 0.30) or 0.30)
 
@@ -118,14 +118,22 @@ class HeuristicCLPSOController(BaseController):
         self,
         episodes: Optional[int] = 1,
         save_path: Optional[str] = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """
         Run one or more episodes applying the heuristic policy.
+
+        Args:
+            episodes (Optional[int]): Number of episodes; 1 if None.
+            save_path (Optional[str]): Directory where history.pkl is saved, if given.
+            **kwargs (Any): Ignored.
+
+        Returns:
+            List[Dict[str, Any]]: Recorded steps.
         """
         self.history = []
         episodes = int(episodes or 1)
-        logger.info("======== DEBUG: Starting training ========")
+        logger.info("======== Starting training ========")
         for ep in range(episodes):
             self._run_episode(episode=ep)
         if save_path:
@@ -135,10 +143,17 @@ class HeuristicCLPSOController(BaseController):
     def infer(
         self,
         max_steps: Optional[int] = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """
         Run a single episode without learning (the controller is deterministic anyway).
+
+        Args:
+            max_steps (Optional[int]): Step limit; the episode budget if None.
+            **kwargs (Any): Ignored.
+
+        Returns:
+            List[Dict[str, Any]]: Recorded steps.
         """
         self.history = []
         self._run_episode(episode=0, max_steps=max_steps)
@@ -156,6 +171,10 @@ class HeuristicCLPSOController(BaseController):
     ) -> None:
         """
         Execute one episode, stepping until termination or step limit is reached.
+
+        Args:
+            episode (int): Index of the episode.
+            max_steps (Optional[int]): Step limit; the episode budget if None.
         """
         self._reset_statistics()
         state = self.env.reset()
@@ -188,6 +207,7 @@ class HeuristicCLPSOController(BaseController):
         logger.info(
             f"--- Episode {episode + 1} completed (steps: {step}) --- generations: {self.env.algorithm.generation}"
         )
+
     # -------------------------------------------------------------------------
     # Heuristic policy (continuous-only)
     # -------------------------------------------------------------------------
@@ -195,6 +215,9 @@ class HeuristicCLPSOController(BaseController):
     def _act(self) -> Dict[str, Any]:
         """
         Compute and return a CLPSO action dict with continuous parameters only.
+
+        Returns:
+            Dict[str, Any]: Smoothed hyperparameters, clipped to their safe ranges.
         """
         algo = self.env.algorithm
         t = int(getattr(algo, "generation", 0))
@@ -242,9 +265,15 @@ class HeuristicCLPSOController(BaseController):
 
         action: Dict[str, Any] = {
             "inertia_weight": float(np.clip(self._w, self.cfg.w_min, self.cfg.w_max)),
-            "acceleration_coefficient": float(np.clip(self._c, self.cfg.c_min, self.cfg.c_max)),
-            "pc_shift": float(np.clip(self._pc_shift, self.cfg.pc_shift_min, self.cfg.pc_shift_max)),
-            "vmax_factor": float(np.clip(self._vmax, self.cfg.vmax_min, self.cfg.vmax_max)),
+            "acceleration_coefficient": float(
+                np.clip(self._c, self.cfg.c_min, self.cfg.c_max)
+            ),
+            "pc_shift": float(
+                np.clip(self._pc_shift, self.cfg.pc_shift_min, self.cfg.pc_shift_max)
+            ),
+            "vmax_factor": float(
+                np.clip(self._vmax, self.cfg.vmax_min, self.cfg.vmax_max)
+            ),
         }
         return action
 
@@ -255,12 +284,18 @@ class HeuristicCLPSOController(BaseController):
     def _phase_targets(self, phase: float) -> Tuple[float, float, float, float]:
         """
         Piecewise targets by budget phase in [0, 1] for continuous parameters.
+
+        Args:
+            phase (float): Fraction of the budget already used.
+
+        Returns:
+            Tuple[float, float, float, float]: Inertia, acceleration, pc_shift and vmax.
         """
         if phase < 0.25:
             w, c, pc, vmax = 0.90, 1.80, +0.05, 0.35
         elif phase < 0.75:
-            w = 0.90 - 0.25 * ((phase - 0.25) / 0.50)   # 0.90 -> 0.65
-            c = 1.85 + 0.20 * ((phase - 0.25) / 0.50)   # 1.85 -> 2.05
+            w = 0.90 - 0.25 * ((phase - 0.25) / 0.50)  # 0.90 -> 0.65
+            c = 1.85 + 0.20 * ((phase - 0.25) / 0.50)  # 1.85 -> 2.05
             pc, vmax = 0.00, 0.28
         else:
             w, c, pc, vmax = 0.55, 1.85, -0.05, 0.18
@@ -312,7 +347,7 @@ class HeuristicCLPSOController(BaseController):
         self._shock_until = -1
 
         algo = self.env.algorithm
-        self._w = float(getattr(algo, "w", 0.9))
-        self._c = float(getattr(algo, "c", 1.8))
+        self._w = float(getattr(algo, "inertia_weight", 0.9))
+        self._c = float(getattr(algo, "acceleration_coefficient", 1.8))
         self._pc_shift = float(getattr(algo, "pc_shift", 0.0))
         self._vmax = float(getattr(algo, "vmax_factor", 0.30) or 0.30)

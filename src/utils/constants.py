@@ -1,4 +1,5 @@
-# constants.py
+"""Constants shared across the project."""
+
 DEFAULT_UPPER_LIMIT = 10000
 
 # Differential evolution constants
@@ -26,5 +27,4 @@ ES_SURVIVOR_STRATEGY_MU_PLUS_LAMBDA = "mu+lambda"
 OPTIMIZER_EVOLUTIONARY_STRATEGIES = "evolutionary_strategies"
 OPTIMIZER_DIFFERENTIAL_EVOLUTION = "differential_evolution"
 
-DISCOUNT_FACTOR = 0.99
-MAX_GENERATIONS = 3000
+MAX_GENERATIONS = 5000

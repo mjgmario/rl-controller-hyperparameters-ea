@@ -1,19 +1,11 @@
+"""Baseline controller for Evolution Strategies with Rechenberg adaptation."""
+
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from controllers.no_action_controlller import NoOpController
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("experiment.log", mode="a"),
-    ],
-)
+from controllers.no_action_controller import NoOpController
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +32,15 @@ class RechenbergController(NoOpController):
         """
         try:
             sigma_val = float(np.mean(self.alg.strategy_parameters))
-        except Exception:  # por seguridad
+        except Exception:
             sigma_val = float("nan")
-        hyperparams = hyperparams.copy()  # evita aliasing
-        hyperparams["sigma"] = sigma_val  # ✔ aquí el nuevo campo
+        hyperparams = hyperparams.copy()
+        hyperparams["sigma"] = sigma_val
         return hyperparams
 
-    def train(self, episodes: int = 1, save_path: str = None) -> List[Dict[str, Any]]:
+    def train(
+        self, episodes: int = 1, save_path: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """
         Run the training loop for a specified number of episodes.
 
@@ -86,7 +80,7 @@ class RechenbergController(NoOpController):
             )
         return self.history
 
-    def infer(self, max_steps: int = None) -> List[Dict[str, Any]]:
+    def infer(self, max_steps: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Run a single inference session without adapting strategy parameters.
 
@@ -103,7 +97,7 @@ class RechenbergController(NoOpController):
         self.history = []
         self.alg.reset_population()
         done, step = False, 0
-        logger.info("======== DEBUG: Starting inference ========")
+        logger.info("======== Starting test ========")
         logger.info(f"Max Steps: {self.max_steps_per_episode}")
         while not done and step < self.max_steps_per_episode:
             state = self.get_state()
