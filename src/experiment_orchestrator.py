@@ -53,7 +53,12 @@ class GridEntry:
 
     @property
     def name(self) -> str:
-        """Unique name, used for the files and the database. Short because of MAX_PATH."""
+        """
+        Unique name, used for the files and the database. Short because of MAX_PATH.
+
+        Returns:
+            str: Name of the experiment.
+        """
         return (
             f"{self.reward_id}_f{self.family}_d{self.dimension}"
             f"_ng{self.num_generations_per_iteration}_mg{self.max_generations}"

@@ -548,7 +548,14 @@ def plot_mean_fitness(
     mean_fitness_per_generation = np.nanmean(padded_fitness_history, axis=0)
 
     def plot_with_limits(gen_range: slice, filename: str, title_suffix: str) -> None:
-        """Plot the generations selected by `gen_range`."""
+        """
+        Plot a range of generations and save the figure.
+
+        Args:
+            gen_range (slice): Generations to plot.
+            filename (str): Name of the image.
+            title_suffix (str): Text added to the title.
+        """
         gens = range(1, max_generations + 1)
         gens = gens[gen_range]
         values = mean_fitness_per_generation[gen_range]

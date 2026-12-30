@@ -22,8 +22,8 @@ class HeuristicCLPSOConfig:
     """
 
     # Statistics windows / thresholds
-    history_window: int = 30  # generations to compute recent success rate
-    stagnation_patience: int = 80  # gens without gbest improvement before "shock"
+    history_window: int = 30  # decisions used to compute the recent success rate
+    stagnation_patience: int = 80  # decisions without gbest improvement before "shock"
     shock_length: int = 15  # gens while shock mode remains active
 
     # Output smoothing (EMA on actions)
@@ -304,6 +304,9 @@ class HeuristicCLPSOController(BaseController):
     def _population_diversity(self) -> float:
         """
         Normalized population diversity: mean per-dimension std divided by bounds span.
+
+        Returns:
+            float: Diversity, 0 when all the individuals are equal.
         """
         pop = self.env.algorithm.population
         lower, upper = np.asarray(self.env.algorithm.bounds).T
@@ -314,6 +317,9 @@ class HeuristicCLPSOController(BaseController):
     def _success_rate_update(self) -> float:
         """
         Update recent success history and return success rate in [0, 1].
+
+        Returns:
+            float: Fraction of recent steps that improved the global best.
         """
         g = float(self.env.algorithm.gbest_fit)
         improved = 1.0 if g < self._last_gbest - 1e-18 else 0.0

@@ -193,14 +193,35 @@ The hooks run Ruff and check whitespace, YAML files and large files in `src/` an
 | `epsilon0`                            | Lower bound of the step sizes.                                              |
 | `tau`, `tau_prime`                    | Learning rates of the self-adaptation.                                      |
 | `mutation_steps`                      | `1`: one step size per individual. Greater than 1: one per dimension. |
-| `recombination_individuals_strategy`  | Recombination of the solutions.                                             |
-| `recombination_strategy_strategy`     | Recombination of the step sizes.                                            |
-| `survivor_strategy`                   | `"mu+lambda"` or `"mu,lambda"`.                                             |
+| `recombination_individuals_strategy`  | Recombination of the solutions: `"discrete"`, `"averaged_intermediate"`, `"averaged"` or `"generalized_intermediate"`. |
+| `recombination_strategy_strategy`     | Recombination of the step sizes: `"discrete"`, `"averaged_intermediate"`, `"averaged"` or `"generalized_intermediate"`. |
+| `survivor_strategy`                   | `"mu+lambda"` or `"mu, lambda"` (with the space).                           |
 | `external_sigma_control`              | The step sizes are set by the controller instead of being self-adapted.     |
 
 ### `particle_swarm_optimization` and `heuristic_clpso`
 
-`particle_swarm_optimization` holds the CLPSO parameters: `population_size`, `inertia_weight`, `acceleration_coefficient`, `refreshing_gap`, the learning probability curve (`a`, `b`, `pc_shift`), `vmax_factor` and `reflection_damping`. `heuristic_clpso` holds the ranges and thresholds of its rule-based controller.
+| `particle_swarm_optimization`        | Description                                                        |
+|--------------------------------------|--------------------------------------------------------------------|
+| `population_size`                    | Number of particles.                                               |
+| `inertia_weight`                     | Initial inertia.                                                   |
+| `acceleration_coefficient`           | Initial acceleration.                                              |
+| `refreshing_gap`                     | Generations without improvement before choosing new exemplars.     |
+| `a`, `b`, `pc_shift`                 | Curve of learning probabilities of the particles.                  |
+| `vmax_factor`                        | Speed limit, as a fraction of the search range.                    |
+| `reflection_damping`                 | Speed kept after bouncing on a bound.                              |
+
+| `heuristic_clpso`                    | Description                                                        |
+|--------------------------------------|--------------------------------------------------------------------|
+| `history_window`                     | Decisions used to compute the recent success rate.                 |
+| `stagnation_patience`                | Decisions without improvement before the exploration phase.        |
+| `shock_length`                       | Generations that the exploration phase lasts.                      |
+| `smooth`                             | Smoothing of the changes of the hyperparameters.                   |
+| `w_min`, `w_max`                     | Range of the inertia.                                              |
+| `c_min`, `c_max`                     | Range of the acceleration.                                         |
+| `pc_shift_min`, `pc_shift_max`       | Range of the shift of the learning probabilities.                  |
+| `vmax_min`, `vmax_max`               | Range of the speed limit.                                          |
+| `div_low`, `div_high`                | Thresholds of low and high diversity.                              |
+| `sr_low`, `sr_high`                  | Thresholds of low and high success rate.                           |
 
 ### `popde`
 

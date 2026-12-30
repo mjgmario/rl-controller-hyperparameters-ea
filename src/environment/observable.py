@@ -114,7 +114,20 @@ class GenerationLog(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the log-scaled generation number."""
+        """
+        Return the log-scaled generation number.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         return math.log(generation + 1, max_gen + 1)
 
 
@@ -148,7 +161,20 @@ class AveragePopFitness(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the total fitness relative to the first call of the episode."""
+        """
+        Return the total fitness relative to the first call of the episode.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         total = float(np.sum(fitness))
         if self.initial_sum is None:
             self.initial_sum = total + 1e-12
@@ -178,7 +204,20 @@ class Entropy(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the normalized entropy of the fitness distribution."""
+        """
+        Return the normalized entropy of the fitness distribution.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         p = fitness.astype(float)
         total = p.sum()
         if total <= 0:
@@ -209,7 +248,20 @@ class StdFitness(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the normalized standard deviation of the fitness."""
+        """
+        Return the normalized standard deviation of the fitness.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         sigma = float(np.std(fitness))
         f_max = float(np.max(fitness))
         f_min = float(np.min(fitness))
@@ -246,7 +298,20 @@ class FitnessImprovement(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the relative improvement of the best fitness over the window."""
+        """
+        Return the relative improvement of the best fitness over the window.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         k = min(self.window, len(best_history) - 1)
         if k <= 0:
             return 0.0
@@ -285,7 +350,20 @@ class Stagnation(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the normalized number of steps without improvement."""
+        """
+        Return the normalized number of steps without improvement.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         count = 0
         N = len(best_history)
         for i in range(1, N):
@@ -318,7 +396,20 @@ class GenotypicDiversity(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the normalized mean pairwise distance."""
+        """
+        Return the normalized mean pairwise distance.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         n, d = pop.shape
         if n < 2:
             return 0.0
@@ -358,7 +449,20 @@ class BestFitnessNorm(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the relative improvement of the best fitness since the first call."""
+        """
+        Return the relative improvement of the best fitness since the first call.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         curr = float(np.min(fitness))
         if self.initial_best is None:
             self.initial_best = curr + 1e-12
@@ -386,7 +490,20 @@ class AvgDistanceFromBest(Observable):
         generation: int,
         max_gen: int,
     ) -> float:
-        """Return the normalized mean distance to the best individual."""
+        """
+        Return the normalized mean distance to the best individual.
+
+        Args:
+            pop (np.ndarray): Population, shape (n_individuals, dim).
+            fitness (np.ndarray): Fitness of every individual.
+            best_history (List[float]): Best fitness after every environment step.
+            bounds (List[Tuple[float, float]]): (lower, upper) bounds per dimension.
+            generation (int): Current generation.
+            max_gen (int): Generation budget.
+
+        Returns:
+            float: Raw value, before clamping and discretization.
+        """
         best_idx = int(np.argmin(fitness))
         best_ind = pop[best_idx]
         dists = np.linalg.norm(pop - best_ind, axis=1)

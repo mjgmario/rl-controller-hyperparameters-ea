@@ -204,6 +204,9 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Apply online hyperparameter changes from an external controller.
 
+        Args:
+            control (Dict[str, Any]): New value of every hyperparameter to change.
+
         Supported keys (all optional):
             - "inertia_weight" (float)
             - "acceleration_coefficient" (float)

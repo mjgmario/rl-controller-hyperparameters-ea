@@ -317,7 +317,12 @@ class PopDEController(BaseController):
 
     # ←––––––––––––––––– Checkpoint helpers ––––––––––––––––→
     def save_state(self, fname: str) -> None:
-        """Save adaptive memories to disk (numpy npz)."""
+        """
+        Save adaptive memories to disk (numpy npz).
+
+        Args:
+            fname (str): Path of the file.
+        """
         data = {
             "method": self.method,
             "mu_F": self.mu_F,
@@ -329,7 +334,15 @@ class PopDEController(BaseController):
         np.savez(fname, **data)
 
     def load_state(self, fname: str) -> None:
-        """Load adaptive memories from disk (created with `save_state`)."""
+        """
+        Load adaptive memories from disk (created with `save_state`).
+
+        Args:
+            fname (str): Path of the file.
+
+        Raises:
+            ValueError: If the file belongs to a different method.
+        """
         data = np.load(fname, allow_pickle=True)
         if data["method"].item() != self.method:
             raise ValueError("Checkpoint was created with a different method.")

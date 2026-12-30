@@ -110,9 +110,27 @@ class BaseController:
         self.env = new_env
 
     def train(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
-        """Run the training phase and return the recorded steps."""
+        """
+        Run the training phase.
+
+        Args:
+            *args (Any): Specific to each controller.
+            **kwargs (Any): Specific to each controller.
+
+        Returns:
+            List[Dict[str, Any]]: Recorded steps.
+        """
         raise NotImplementedError("Subclasses must implement train().")
 
     def infer(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
-        """Run one evaluation episode and return the recorded steps."""
+        """
+        Run one evaluation episode.
+
+        Args:
+            *args (Any): Specific to each controller.
+            **kwargs (Any): Specific to each controller.
+
+        Returns:
+            List[Dict[str, Any]]: Recorded steps.
+        """
         raise NotImplementedError("Subclasses must implement infer().")

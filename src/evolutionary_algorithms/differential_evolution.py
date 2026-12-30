@@ -222,8 +222,14 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Selects the base value from the population according to the specified strategy.
 
+        Args:
+            population (np.ndarray): Current population.
+            fitness_values (np.ndarray): Fitness of the population.
+            best_index (int): Index of the best individual.
+            target_index (int): Index of the individual to mutate.
+
         Returns:
-        Tuple[int, np.ndarray]: The index and the selected base value.
+            Tuple[int, np.ndarray]: The index and the selected base value.
         """
         if self.base_index_strategy == constants.DE_BASE_INDEX_STRATEGY_RAND:
             indices = np.arange(self.population_size)
@@ -259,8 +265,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Selects a list of differential pairs from the population.
 
+        Args:
+            population (np.ndarray): Current population.
+            base_index (int): Index of the base vector, which is excluded.
+
         Returns:
-        Tuple[np.ndarray, np.ndarray]: Two arrays of differentials.
+            Tuple[np.ndarray, np.ndarray]: Two arrays of differentials.
         """
         indices = np.arange(self.population_size)
         candidates = indices[indices != base_index]
@@ -278,8 +288,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Generates the differential value based on the selected differential weights strategy.
 
+        Args:
+            diff1_array (np.ndarray): First vector of every difference.
+            diff2_array (np.ndarray): Second vector of every difference.
+
         Returns:
-        np.ndarray: The generated differential value.
+            np.ndarray: The generated differential value.
         """
         diff = diff2_array - diff1_array
         if (
@@ -308,8 +322,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Recombines the origin value and mutation proposal based on the selected recombination strategy.
 
+        Args:
+            origin_value (np.ndarray): Parent vector.
+            mutation_proposal (np.ndarray): Mutant vector.
+
         Returns:
-        np.ndarray: The recombined value.
+            np.ndarray: The recombined value.
         """
         if self.recombination_strategy == constants.DE_RECOMBINATION_STRATEGY_BINOMIAL:
             return self.recombination_binomial(origin_value, mutation_proposal)
@@ -327,8 +345,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Performs binomial recombination between the origin value and mutation proposal.
 
+        Args:
+            origin_value (np.ndarray): Parent vector.
+            mutation_proposal (np.ndarray): Mutant vector.
+
         Returns:
-        np.ndarray: The recombined value.
+            np.ndarray: The recombined value.
         """
         random_index = np.random.randint(len(origin_value))
         random_values = np.random.rand(len(origin_value))
@@ -343,8 +365,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Performs exponential recombination between the origin value and mutation proposal.
 
+        Args:
+            origin_value (np.ndarray): Parent vector.
+            mutation_proposal (np.ndarray): Mutant vector.
+
         Returns:
-        np.ndarray: The recombined value.
+            np.ndarray: The recombined value.
         """
         n = len(origin_value)
         random_index = np.random.randint(n)
@@ -353,7 +379,8 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         while True:
             recombined_vector[i] = mutation_proposal[i]
             i = (i + 1) % n
-            if np.random.rand() >= self.crossover_probability and i != random_index:
+            # Back at the start: every component already comes from the mutant
+            if i == random_index or np.random.rand() >= self.crossover_probability:
                 break
         return recombined_vector
 
@@ -363,8 +390,12 @@ class DifferentialEvolutionOptimizer(AbstractEvolutionaryAlgorithm):
         """
         Repairs the recombination value to ensure it is within the bounds.
 
+        Args:
+            base_value (np.ndarray): Parent vector, inside the bounds.
+            recombination_value (np.ndarray): Vector to repair; modified in place.
+
         Returns:
-        np.ndarray: The repaired recombination value.
+            np.ndarray: The repaired recombination value.
         """
         lower_bounds, upper_bounds = self.lower_bounds, self.upper_bounds
         below_lower = recombination_value < lower_bounds

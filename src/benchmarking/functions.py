@@ -1873,6 +1873,15 @@ def generate_specific_instance_bbob(
     x_opt_vec = x_opt.copy()
 
     def objective(x: np.ndarray) -> float:
+        """
+        Evaluate the instance.
+
+        Args:
+            x (np.ndarray): Candidate solution.
+
+        Returns:
+            float: Function value, including `f_opt`.
+        """
         x = np.asarray(x, dtype=float)
         return float(base_fn(x, x_opt=x_opt_vec, f_opt=f_opt, seed=seed))
 
