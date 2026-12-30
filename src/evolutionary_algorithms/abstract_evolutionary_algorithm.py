@@ -1,3 +1,5 @@
+"""Common interface of the evolutionary algorithms."""
+
 from abc import ABC, abstractmethod
 from typing import Tuple
 
@@ -28,6 +30,11 @@ class AbstractEvolutionaryAlgorithm(ABC):
         self.fitness_values: np.ndarray
         self.generation: int
         self.num_function_calls: int
+        # Success tracking: the run continues after the first success, which is recorded
+        # as a generation index and as a number of evaluations (-1 while unsolved).
+        self.success: bool
+        self.first_gen_success: int
+        self.first_success_num_evaluations: int
 
     @abstractmethod
     def initialize_population(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -38,7 +45,6 @@ class AbstractEvolutionaryAlgorithm(ABC):
         - population: NumPy array of shape (pop_size, dim).
         - fitness_values: NumPy array of shape (pop_size,).
         """
-        pass
 
     @abstractmethod
     def run_generation(self, num_generations: int) -> bool:
@@ -49,13 +55,12 @@ class AbstractEvolutionaryAlgorithm(ABC):
         - num_generations: Number of generations to run in this call.
 
         Returns:
-        - success: True if termination criteria met, False otherwise.
+        - done: True if the generation budget is exhausted, False otherwise. Reaching the
+          target does not stop the run; see `success`.
         """
-        pass
 
     @abstractmethod
     def reset_population(self) -> None:
         """
         Reset the population to its initial state and clear counters.
         """
-        pass

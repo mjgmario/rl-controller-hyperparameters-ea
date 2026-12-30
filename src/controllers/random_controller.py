@@ -1,20 +1,12 @@
+"""Baseline controller that samples random actions."""
+
 import logging
 import random
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 from controllers.base_controller import BaseController
 from environment.rl_environment import RLEnvironment
 from utils import constants
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("experiment.log", mode="a"),
-    ],
-)
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +21,12 @@ class RandomController(BaseController):
     def __init__(
         self,
         env: RLEnvironment,
-        max_number_generations_per_episode=constants.MAX_GENERATIONS,
+        max_number_generations_per_episode: int = constants.MAX_GENERATIONS,
     ) -> None:
         """
         Args:
             env (RLEnvironment): The environment to interact with.
+            max_number_generations_per_episode (int): Generation budget of `infer`.
         """
         super().__init__(env)
         self.action_space = env.action_space
@@ -42,7 +35,9 @@ class RandomController(BaseController):
             self.max_number_generations_per_episode / env.num_generations_per_iteration
         )
 
-    def train(self, episodes: int = 1, save_path: str = None) -> List[Dict[str, Any]]:
+    def train(
+        self, episodes: int = 1, save_path: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """
         Run random interaction episodes (no learning).
 
@@ -89,7 +84,7 @@ class RandomController(BaseController):
             )
         return self.history
 
-    def infer(self, max_steps: int = None) -> List[Dict[str, Any]]:
+    def infer(self, max_steps: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Perform inference using random actions.
 
@@ -103,7 +98,7 @@ class RandomController(BaseController):
         self.env.reset()
         done = False
         step = 0
-        logger.info("======== DEBUG: Starting inference ========")
+        logger.info("======== Starting test ========")
         logger.info(f"Max Steps: {self.max_steps_per_episode}")
         while not done and step < self.max_steps_per_episode:
             obs = self.get_state()

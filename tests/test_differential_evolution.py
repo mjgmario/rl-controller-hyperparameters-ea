@@ -174,3 +174,13 @@ def test_run_generation_behavior(optimizer_rand_binomial):
     success = optimizer_rand_binomial.run_generation(1)
     assert isinstance(success, bool)
     assert optimizer_rand_binomial.generation == old_gen + 1
+
+
+def test_exponential_recombination_ends_with_full_crossover(
+    optimizer_better_exponential,
+):
+    """With CR = 1 the whole vector comes from the mutant."""
+    optimizer = optimizer_better_exponential
+    optimizer.crossover_probability = 1.0
+    result = optimizer.recombination_exponential(np.zeros(4), np.ones(4))
+    assert np.array_equal(result, np.ones(4))

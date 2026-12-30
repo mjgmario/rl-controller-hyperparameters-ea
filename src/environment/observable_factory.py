@@ -1,3 +1,5 @@
+"""Factory that builds observables from their configuration."""
+
 from inspect import signature
 from typing import Any, Dict, List, Optional, Type, Union
 
@@ -42,8 +44,16 @@ class ObservableFactory:
         """
         Construct a list of Observable instances.
 
-        entries: names of observables (strings) or existing Observable instances.
-        config: mapping from observable name to constructor keyword args and attribute overrides.
+        Args:
+            entries (List[Union[str, Observable]]): Observable names or existing instances.
+            config (Optional[Dict[str, Dict[str, Any]]]): Constructor arguments and
+                attribute overrides, keyed by observable name.
+
+        Returns:
+            List[Observable]: Observables in the order of `entries`.
+
+        Raises:
+            ValueError: If a name is unknown or an entry has an invalid type.
         """
         config = config or {}
         instances: List[Observable] = []

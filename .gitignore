@@ -16,6 +16,8 @@ __pycache__/
 .venv/
 venv/
 env/
+.pytest_cache/
+.ruff_cache/
 
 # ----------------------
 # Jupyter notebooks
@@ -37,7 +39,10 @@ mlflow.log
 results/
 **/results_training/
 **/results/
+results_grid*/
+results_smoke/
 history_all.pkl
+*.db
 *.pkl
 *.npy
 *.npz

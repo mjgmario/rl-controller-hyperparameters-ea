@@ -1,3 +1,5 @@
+"""Types of action available for a controllable hyperparameter."""
+
 from typing import Any, List, Tuple, Union
 
 import numpy as np
@@ -43,6 +45,11 @@ class DirectSelectionAction(ActionType):
     """
 
     def __init__(self, param_range: List[float], epsilon: float) -> None:
+        """
+        Args:
+            param_range (List[float]): Range [min, max] of the parameter.
+            epsilon (float): Width of every subinterval.
+        """
         super().__init__(param_range)
         self.epsilon = epsilon
         self.subintervals = self.calculate_subintervals()
@@ -90,6 +97,11 @@ class OperationBasedAction(ActionType):
         param_range: Union[List[float], None],
         operations: List[Operation],
     ) -> None:
+        """
+        Args:
+            param_range (List[float] | None): Range [min, max] used to clip the result.
+            operations (List[Operation]): Operations the agent can choose from.
+        """
         super().__init__(param_range)
         self.operations = operations
 

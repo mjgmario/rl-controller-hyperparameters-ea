@@ -1,8 +1,9 @@
-import os
 import numpy as np
-import pytest
 
-from controllers.heuristic_clpso_controller import HeuristicCLPSOController, HeuristicCLPSOConfig
+from controllers.heuristic_clpso_controller import (
+    HeuristicCLPSOConfig,
+    HeuristicCLPSOController,
+)
 
 
 class DummyAlgo:
@@ -10,15 +11,17 @@ class DummyAlgo:
         self.bounds = np.tile(np.array([-1.0, 1.0]), (dim, 1))
         self.population = np.zeros((pop_size, dim))
         self.gbest_fit = float("inf")
-        self.w = 0.9
-        self.c = 1.8
+        self.inertia_weight = 0.9
+        self.acceleration_coefficient = 1.8
         self.pc_shift = 0.0
         self.vmax_factor = 0.3
         self.generation = 0
         self.max_number_generation = 100
 
     def set_diversity(self, std_per_dim):
-        self.population = np.random.RandomState(0).normal(0, std_per_dim, size=self.population.shape)
+        self.population = np.random.RandomState(0).normal(
+            0, std_per_dim, size=self.population.shape
+        )
 
 
 class DummyEnv:
@@ -35,7 +38,9 @@ class DummyEnv:
 
     def execute(self, action):
         self.algorithm.generation += self.num_generations_per_iteration
-        self.algorithm.gbest_fit = min(self.algorithm.gbest_fit, 1e6 - self.algorithm.generation)
+        self.algorithm.gbest_fit = min(
+            self.algorithm.gbest_fit, 1e6 - self.algorithm.generation
+        )
         reward = -self.algorithm.gbest_fit
         done = self.algorithm.generation >= self.max_generations
         return self._state, done, reward
@@ -43,7 +48,9 @@ class DummyEnv:
 
 def test_config_override_and_budget_calculation():
     env = DummyEnv(gens_per_iter=5, max_generations=47)
-    ctrl = HeuristicCLPSOController(env, cfg={"smooth": 0.2}, max_number_generations_per_episode=None)
+    ctrl = HeuristicCLPSOController(
+        env, cfg={"smooth": 0.2}, max_number_generations_per_episode=None
+    )
     assert isinstance(ctrl.cfg, HeuristicCLPSOConfig)
     assert ctrl.cfg.smooth == 0.2
     assert ctrl.max_steps_per_episode == 47 // 5

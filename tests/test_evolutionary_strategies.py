@@ -1,5 +1,5 @@
-import pytest
 import numpy as np
+import pytest
 
 from benchmarking.optimization_problem import OptimizationProblem
 from evolutionary_algorithms.evolutionary_strategies import EvolutionaryStrategies

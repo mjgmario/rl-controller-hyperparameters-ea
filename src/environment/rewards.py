@@ -1,3 +1,5 @@
+"""Reward functions for the RL environment. All of them assume minimization."""
+
 from typing import List
 
 import numpy as np
@@ -8,11 +10,19 @@ __all__ = [
     "binary_reward",
     "weighted_improvement_reward",
     "combined_increment_with_binary",
+    "log_improvement_reward",
+    "population_fraction_reward",
+    "combined_fraction_reward",
+    "composite_reward",
+    "multi_horizon_wrapper",
 ]
 
 
 def combined_increment_with_binary(
-    pre: np.ndarray, post: np.ndarray, best_history, time_scale: float = 1.0
+    pre: np.ndarray,
+    post: np.ndarray,
+    best_history: List[float],
+    time_scale: float = 1.0,
 ) -> float:
     """
     Compute a combined reward by summing a continuous parent-offspring improvement
@@ -25,7 +35,7 @@ def combined_increment_with_binary(
     Args:
         pre (np.ndarray): Parent population (or fitness) before mutation/recombination.
         post (np.ndarray): Offspring population (or fitness) after mutation/recombination.
-        best_history: Data structure tracking best-ever performance; used by `binary_reward`.
+        best_history (List[float]): History of best fitness values; used by `binary_reward`.
         time_scale (float): Scaling factor applied to the continuous parent-offspring reward.
 
     Returns:
@@ -68,7 +78,7 @@ def population_reward(
         float: Combined reward from population-wide improvements.
     """
     diffs = pre - post  # improvement: positive if pre > post
-    diffs = np.where(diffs > 0, diffs, 0.0)  # only positive improvements
+    np.maximum(diffs, 0.0, out=diffs)  # only positive improvements (in-place)
     r_m = float(np.max(diffs))
     r_pop = float(np.mean(diffs)) if mode == "mean" else r_m
     return (1.0 - omega) * r_m + omega * r_pop
@@ -119,3 +129,112 @@ def weighted_improvement_reward(
         ref = float(np.mean(nonzero_deltas[-ref_window:]))
 
     return curr_delta - ref
+
+
+def log_improvement_reward(pre: np.ndarray, post: np.ndarray) -> float:
+    """
+    Log-scale reward based on improvement of the best fitness (minimization).
+
+    Uses log1p to compress large fitness differences, making the reward
+    more stable across different function scales.
+
+    Args:
+        pre (np.ndarray): Fitness values before evolution.
+        post (np.ndarray): Fitness values after evolution.
+
+    Returns:
+        float: Non-negative log-scale improvement.
+    """
+    min_pre = float(np.min(pre))
+    min_post = float(np.min(post))
+    return max(0.0, np.log1p(abs(min_pre)) - np.log1p(abs(min_post)))
+
+
+def population_fraction_reward(pre: np.ndarray, post: np.ndarray) -> float:
+    """
+    Fraction of individuals that improved (offspring better than parent).
+
+    Args:
+        pre (np.ndarray): Fitness values before evolution.
+        post (np.ndarray): Fitness values after evolution.
+
+    Returns:
+        float: Fraction in [0, 1] of improved individuals.
+    """
+    return float(np.sum(post < pre)) / len(pre)
+
+
+def combined_fraction_reward(
+    pre: np.ndarray,
+    post: np.ndarray,
+    best_history: List[float],
+    time_scale: float = 1.0,
+) -> float:
+    """
+    Extension of combined_increment_with_binary adding population fraction signal.
+
+    reward = combined_increment_with_binary(pre, post, best_history, time_scale)
+             + 0.3 * population_fraction_reward(pre, post)
+
+    Args:
+        pre (np.ndarray): Fitness values before evolution.
+        post (np.ndarray): Fitness values after evolution.
+        best_history (List[float]): History of best fitness values.
+        time_scale (float): Scaling factor for parent_offspring component.
+
+    Returns:
+        float: Combined reward with population fraction bonus.
+    """
+    base = combined_increment_with_binary(pre, post, best_history, time_scale)
+    return base + 0.3 * population_fraction_reward(pre, post)
+
+
+def composite_reward(
+    pre: np.ndarray, post: np.ndarray, best_history: List[float]
+) -> float:
+    """
+    Composite reward combining log-scale improvement, population fraction, and binary bonus.
+
+    reward = log_improvement + 0.3 * fraction + 0.2 * binary_bonus
+
+    Args:
+        pre (np.ndarray): Fitness values before evolution.
+        post (np.ndarray): Fitness values after evolution.
+        best_history (List[float]): History of best fitness values.
+
+    Returns:
+        float: Composite reward value.
+    """
+    log_imp = log_improvement_reward(pre, post)
+    fraction = population_fraction_reward(pre, post)
+    bonus = binary_reward(best_history)
+    return log_imp + 0.3 * fraction + 0.2 * bonus
+
+
+def multi_horizon_wrapper(
+    base_reward_value: float, best_history: List[float], alpha: float = 0.6, k: int = 5
+) -> float:
+    """
+    Multi-horizon wrapper that blends short-term (base) and long-term reward signals.
+
+    short_term = base_reward_value (the reward from the current step)
+    long_term  = log1p improvement over k steps back in best_history
+
+    final = alpha * short_term + (1 - alpha) * long_term
+
+    Args:
+        base_reward_value (float): The base reward computed for this step.
+        best_history (List[float]): History of best fitness values.
+        alpha (float): Weight for short-term signal (0 < alpha < 1).
+        k (int): Number of steps back for long-term horizon.
+
+    Returns:
+        float: Blended multi-horizon reward.
+    """
+    short = base_reward_value
+    if len(best_history) < k + 1:
+        return short
+    old = best_history[-1 - k]
+    new = best_history[-1]
+    long_val = max(0.0, np.log1p(abs(old)) - np.log1p(abs(new)))
+    return alpha * short + (1 - alpha) * long_val

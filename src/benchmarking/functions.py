@@ -1,301 +1,39 @@
+"""
+Noiseless BBOB-2013 benchmark functions (f1-f24) and problem-instance generation.
+
+Every public ``bbob2013_*`` function shares the signature
+``(x, x_opt, f_opt, seed) -> float``. The numerical kernels (``_*_core_jit``) are
+compiled with Numba; when Numba is not installed the same kernels run as plain
+Python, which is considerably slower but numerically equivalent.
+"""
+
 import math
-from typing import Callable, Dict, List, Tuple, Optional
-from dataclasses import dataclass
-import hashlib
+from typing import Any, Callable, Dict, Tuple
+
 import numpy as np
 from numpy.linalg import qr
+
 from benchmarking.optimization_problem import OptimizationProblem
 
-def _stable_int_seed(*parts: object, base: int = 0) -> int:
-    """
-    Produce a stable 31-bit non-negative integer seed from arbitrary input parts.
+try:
+    from numba import jit
+except ImportError:
 
-    This is deterministic across runs and processes: the same inputs always yield
-    the same seed. Useful when explicit seeds are not provided but reproducible
-    defaults are desired.
+    def jit(*args: Any, **kwargs: Any) -> Callable[[Callable], Callable]:
+        """Return a no-op decorator that stands in for ``numba.jit``."""
 
-    Args:
-        *parts (object): Components used to derive the seed. Each element will be
-            stringified, concatenated with '|', and hashed with SHA-256.
-        base (int, optional): A non-negative offset added to the hashed value.
-            Defaults to 0.
+        def decorator(func: Callable) -> Callable:
+            return func
 
-    Returns:
-        int: A non-negative integer in the range
-            [base, base + (2**31 - 2)], suitable for seeding PRNGs that expect
-            31-bit seeds.
-
-    Notes:
-        - The construction uses the first 8 bytes of the SHA-256 digest and
-          reduces modulo (2**31 - 1) to stay within 31 bits.
-        - If you require a strictly positive seed, choose a positive `base`.
-    """
-    msg = "|".join(map(str, parts)).encode("utf-8")
-    h = hashlib.sha256(msg).digest()
-    return base + (int.from_bytes(h[:8], "little") % (2**31 - 1))
+        return decorator
 
 
-@dataclass
-class _Transforms:
-    """
-    Bundle of optional affine transforms applied to inputs/outputs of a function.
-
-    The intended semantics are:
-        - Input shift:        x -> x - shift
-        - Output scaling:     y -> output_scale * y
-        - Output translation: y -> y + value_offset
-
-    Attributes:
-        shift (Optional[np.ndarray]): Vector subtracted from inputs prior to
-            evaluation (i.e., `x - shift`). If None, no input shift is applied.
-        output_scale (float): Multiplicative factor applied to scalar outputs.
-            Defaults to 1.0 (no scaling).
-        value_offset (float): Additive constant applied to scalar outputs after
-            scaling. Defaults to 0.0 (no offset).
-        stable_label (Optional[str]): Optional stable identifier describing the
-            transform settings (e.g., for logging or reproducibility metadata).
-    """
-    shift: Optional[np.ndarray] = None      # x -> x - shift
-    output_scale: float = 1.0               # y -> output_scale * y
-    value_offset: float = 0.0               # y -> y + value_offset
-    stable_label: Optional[str] = None
+# Search domain shared by all BBOB functions.
+DEFAULT_BOUNDS: Tuple[float, float] = (-5.0, 5.0)
+DEFAULT_DIMENSION = 10
 
 
-def _parse_shift(cfg: Optional[dict], dim: int, seed: int) -> Optional[np.ndarray]:
-    """
-    Parse and construct a shift vector from a configuration dictionary.
-
-    Supported configurations:
-        - {"type": "vector", "value": <array_like>}:
-            Uses the provided vector. If its length is less than `dim`, the tail
-            is padded by repeating the last element. If absent, defaults to zeros.
-        - {"type": "uniform", "low": L, "high": H, "seed": s}:
-            Samples a length-`dim` vector uniformly from [L, H] using the given
-            `seed` (falls back to the function's `seed` if not provided).
-
-    Args:
-        cfg (Optional[dict]): Shift configuration dictionary. If None or empty,
-            returns None (no shift).
-        dim (int): Dimensionality of the desired shift vector.
-        seed (int): Seed used when sampling a uniform shift if `cfg["seed"]`
-            is not specified.
-
-    Returns:
-        Optional[np.ndarray]: A NumPy array of shape (dim,) representing the
-            shift vector, or None if no shift is configured.
-
-    """
-    if not cfg:
-        return None
-    t = cfg.get("type", "vector")
-    if t == "vector":
-        v = np.array(cfg.get("value", np.zeros(dim)), dtype=float)
-        if v.shape[0] != dim:
-            v = np.pad(v, (0, dim - len(v)), mode="edge")
-        return v
-    if t == "uniform":
-        low = float(cfg.get("low", -1.0))
-        high = float(cfg.get("high", 1.0))
-        rng = np.random.RandomState(int(cfg.get("seed", seed)))
-        return rng.uniform(low, high, size=dim)
-    raise ValueError(f"Unknown shift.type '{t}'")
-
-
-def _build_transforms_for(label: str, dim: int, transforms_cfg: Optional[dict]) -> Optional[_Transforms]:
-    """
-    Build a compact transform descriptor used to compose the final objective.
-
-    The resulting composed function will be:
-        g(x) = output_scale * base_fn(x - shift) + value_offset
-
-    Args:
-        label: Stable label used for deterministic seeding.
-        dim: Problem dimensionality.
-        transforms_cfg: Dictionary with the optional keys:
-            - "shift": { "type": "vector" | "uniform", ... }
-            - "conditioning": scalar or {"gain": ...} (applied as output_scale)
-            - "output_scale": scalar (alias of conditioning)
-            - "value_offset": scalar added to the output
-
-    Returns:
-        _Transforms or None if transforms are disabled.
-    """
-    if not transforms_cfg or transforms_cfg.get("enabled", True) is False:
-        return None
-
-    tr = dict(transforms_cfg)
-    stable_label = tr.get("_stable_label", label)
-    base = _stable_int_seed(stable_label, dim)
-
-    shift = _parse_shift(tr.get("shift"), dim, seed=_stable_int_seed(stable_label, dim, "shift", base=base))
-
-    if "conditioning" in tr:
-        cond = tr["conditioning"]
-        if isinstance(cond, dict):
-            output_scale = float(cond.get("gain", cond.get("scale", 1.0)))
-        else:
-            output_scale = float(cond)
-    else:
-        output_scale = float(tr.get("output_scale", 1.0))
-    if output_scale <= 0.0:
-        raise ValueError("conditioning/output_scale must be > 0")
-
-    value_offset = float(tr.get("value_offset", 0.0))
-
-    return _Transforms(
-        shift=shift,
-        output_scale=output_scale,
-        value_offset=value_offset,
-        stable_label=stable_label,
-    )
-
-
-def _apply_input(x: np.ndarray, T: _Transforms) -> np.ndarray:
-    """
-    Apply the input-domain transform to the query point.
-
-    Effect:
-        x -> x - shift
-    """
-    return x - T.shift if T.shift is not None else x
-
-
-def _wrap_output(fn: Callable[[np.ndarray], float], T: _Transforms) -> Callable[[np.ndarray], float]:
-    """
-    Wrap an objective with output-domain transforms.
-
-    Effect:
-        y -> output_scale * y + value_offset
-    """
-    if T.output_scale == 1.0 and T.value_offset == 0.0:
-        return fn
-    return lambda x: float(T.output_scale * fn(x) + T.value_offset)
-
-
-def _compose_objective_with_transforms(
-    base_fn: Callable[[np.ndarray], float],
-    label: str,
-    dim: int,
-    transforms_cfg: Optional[dict],
-    base_xopt: Optional[np.ndarray],
-    base_fopt: float,
-) -> Tuple[Callable[[np.ndarray], float], Optional[np.ndarray], float]:
-    """
-    Compose the final objective with input/output transforms and map the optimum.
-
-    Composition:
-        g(x) = output_scale * base_fn(x - shift) + value_offset
-
-    Optimum mapping:
-        x_opt' = x_opt + shift
-        f_opt' = output_scale * f_opt + value_offset
-
-    Args:
-        base_fn: Original objective f.
-        label: Stable label used for seeding transforms.
-        dim: Dimensionality.
-        transforms_cfg: Transform configuration (see _build_transforms_for).
-        base_xopt: Known optimizer of f (may be None).
-        base_fopt: Known optimal value of f.
-
-    Returns:
-        (g, x_opt', f_opt') as (callable, np.ndarray|None, float).
-    """
-    T = _build_transforms_for(label, dim, transforms_cfg)
-    if T is None:
-        return base_fn, base_xopt, base_fopt
-
-    def transformed(x: np.ndarray) -> float:
-        return base_fn(_apply_input(x, T))
-
-    wrapped = _wrap_output(transformed, T)
-
-    x_star = base_xopt.copy() if base_xopt is not None else None
-    if x_star is not None and T.shift is not None:
-        x_star = x_star + T.shift
-
-    f_star = float(T.output_scale * base_fopt + T.value_offset)
-    return wrapped, x_star, f_star
-
-
-# ————— Classical problems —————
-_basic_configs = {
-    "sphere": {
-        "func": lambda x: np.sum(x**2),
-        "default_dim": 10,
-        "default_bounds": (-5.12, 5.12),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-    "noisy_sphere": {
-        "func": lambda x: np.sum(x**2 + 1e-3 * np.sin(10 * x)),
-        "default_dim": 10,
-        "default_bounds": (-5, 5),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-    "ackley": {
-        "func": lambda x: (
-            -20.0 * np.exp(-0.2 * np.sqrt(np.sum(x**2) / len(x)))
-            - np.exp(np.sum(np.cos(2 * np.pi * x)) / len(x))
-            + 20.0
-            + np.e
-        ),
-        "default_dim": 10,
-        "default_bounds": (-5, 5),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-    "rosenbrock": {
-        "func": lambda x: np.sum(
-            100.0 * (x[1:] - x[:-1] ** 2) ** 2 + (1.0 - x[:-1]) ** 2
-        ),
-        "default_dim": 10,
-        "default_bounds": (-2.048, 2.048),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.ones(dim),
-    },
-    "rastrigin": {
-        "func": lambda x: 10.0 * len(x) + np.sum(x**2 - 10.0 * np.cos(2 * np.pi * x)),
-        "default_dim": 10,
-        "default_bounds": (-5.12, 5.12),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-    "schaffer": {
-        "func": lambda x: np.sum(
-            (x[:-1] ** 2 + x[1:] ** 2) ** 0.25
-            * (np.sin(50 * (x[:-1] ** 2 + x[1:] ** 2) ** 0.1) ** 2 + 1)
-        ),
-        "default_dim": 10,
-        "default_bounds": (-100, 100),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-    "schwefel": {
-        "func": lambda x: 418.9829 * len(x) - np.sum(x * np.sin(np.sqrt(np.abs(x)))),
-        "default_dim": 10,
-        "default_bounds": (-500, 500),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.full(dim, 420.9687),
-    },
-    "griewank": {
-        "func": lambda x: (
-            np.sum(x**2) / 4000.0
-            - np.prod(np.cos(x / np.sqrt(np.arange(1, len(x) + 1))))
-            + 1.0
-        ),
-        "default_dim": 10,
-        "default_bounds": (-600, 600),
-        "opt": 0.0,
-        "opt_point": lambda dim: np.zeros(dim),
-    },
-}
-
-# ————— BBOB 2013 problems —————
-
-
-def generate_bbob_instance(dim: int, seed: int) -> dict:
+def generate_bbob_instance(dim: int, seed: int) -> Dict[str, Any]:
     """
     Generate a BBOB instance containing an optimal solution and its function value.
 
@@ -318,6 +56,665 @@ def generate_bbob_instance(dim: int, seed: int) -> dict:
     return {"x_opt": x_opt, "f_opt": f_opt}
 
 
+def override_x_opt_if_required(
+    problem_name: str,
+    x_opt: np.ndarray,
+    dim: int,
+    seed: int,
+) -> np.ndarray:
+    """
+    Override x_opt only for BBOB functions that explicitly define it.
+    generate_bbob_instance must remain unchanged.
+
+    Args:
+        problem_name (str): Name of the BBOB function.
+        x_opt (np.ndarray): Default optimum location of length D.
+        dim (int): Problem dimension.
+        seed (int): Seed of the problem instance.
+
+    Returns:
+        np.ndarray: Optimum location to use for the instance.
+    """
+    if problem_name == "bbob_2013_schwefel":
+        rng = np.random.RandomState(seed)
+        one_pm = rng.choice(np.array([-1.0, 1.0]), size=dim)
+        return (4.2096874633 / 2.0) * one_pm
+
+    if problem_name == "bbob_2013_lunacek_birastrigin":
+        rng = np.random.RandomState(seed)
+        one_pm = rng.choice(np.array([-1.0, 1.0]), size=dim)
+        mu0 = 2.5
+        return (mu0 / 2.0) * one_pm
+
+    if problem_name == "bbob_2013_gallagher_21":
+        rng = np.random.RandomState(seed)
+        return rng.uniform(low=-3.92, high=3.92, size=dim)
+
+    return x_opt
+
+
+# ========================================================================
+# JIT-Compiled Performance-Critical Functions
+# ========================================================================
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def f_penalty_jit(x: np.ndarray) -> float:
+    """
+    JIT-compiled penalty function
+
+    Compute a quadratic penalty for components of x outside the range [-5, 5].
+
+    Args:
+        x (np.ndarray): Input vector.
+
+    Returns:
+        float: Sum of squared violations max(0, |x_i| - 5)^2 for all components.
+    """
+    penalty = 0.0
+    for i in range(len(x)):
+        violation = max(0.0, abs(x[i]) - 5.0)
+        penalty += violation * violation
+    return penalty
+
+
+# ========================================================================
+# JIT-Compiled BBOB Function Cores (All Families)
+# ========================================================================
+
+# --- Family 1: Separable Functions (f1-f5) ---
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _rastrigin_core_jit(x: np.ndarray, x_opt: np.ndarray, lam: np.ndarray) -> float:
+    """
+    JIT-optimized rastrigin (f3).
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        lam (np.ndarray): Diagonal of the scaling matrix Λ.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(x)
+    y = x - x_opt
+
+    # Inline T_osz
+    z_temp = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        xi = y[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+        z_temp[i] = sgn * np.exp(
+            x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat))
+        )
+
+    # Inline T_asy
+    y2 = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        if z_temp[i] > 0.0:
+            exponent = 1.0 + 0.2 * (i / (D - 1)) * np.sqrt(z_temp[i])
+            y2[i] = z_temp[i] ** exponent
+        else:
+            y2[i] = z_temp[i]
+
+    z = lam * y2
+    obj = 10.0 * (D - np.cos(2.0 * np.pi * z).sum()) + (z**2).sum()
+    return obj
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _buche_rastrigin_core_jit(x: np.ndarray, x_opt: np.ndarray, s: np.ndarray) -> float:
+    """
+    JIT-optimized buche_rastrigin (f4).
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        s (np.ndarray): Per-coordinate scaling factors.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(x)
+    x_shifted = x - x_opt
+
+    # Inline T_osz
+    y = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        xi = x_shifted[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+        y[i] = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+
+    z = s * y
+    obj = 10.0 * (D - np.cos(2.0 * np.pi * z).sum()) + (z**2).sum()
+    return obj
+
+
+# --- Family 2: Low / moderate conditioning (f6-f9) ---
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _attractive_sector_core_jit(z: np.ndarray, x_opt: np.ndarray) -> float:
+    """
+    JIT-optimized attractive_sector (f6).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    s = np.where(z * x_opt > 0.0, 100.0, 1.0)
+    inner = ((s * z) ** 2).sum()
+    u = inner**0.9
+    # Inline T_osz for single value
+    if u != 0.0:
+        x_hat = np.log(np.abs(u))
+    else:
+        x_hat = 0.0
+    if u > 0.0:
+        c1, c2, sgn = 10.0, 7.9, 1.0
+    elif u < 0.0:
+        c1, c2, sgn = 5.5, 3.1, -1.0
+    else:
+        c1 = c2 = sgn = 0.0
+    t_val = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+    return t_val
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _step_ellipsoidal_core_jit(
+    zhat: np.ndarray, Q: np.ndarray, weights: np.ndarray
+) -> float:
+    """
+    JIT-optimized step_ellipsoidal (f7).
+
+    Args:
+        zhat (np.ndarray): Scaled and rotated input vector.
+        Q (np.ndarray): Second orthonormal rotation matrix (D x D).
+        weights (np.ndarray): Per-coordinate weights.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(zhat)
+    abs_zhat = np.abs(zhat)
+    ztilde = np.empty(D, dtype=np.float64)
+
+    for i in range(D):
+        if abs_zhat[i] > 0.5:
+            ztilde[i] = np.floor(0.5 + zhat[i])
+        else:
+            ztilde[i] = np.floor(0.5 + 10.0 * zhat[i]) / 10.0
+
+    z = Q.dot(ztilde)
+    core = (weights * (z**2)).sum()
+    first_term = abs(zhat[0]) / 1e4 if D >= 1 else 0.0
+    return 0.1 * max(first_term, core)
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _rosenbrock_core_jit(z: np.ndarray) -> float:
+    """
+    JIT-optimized rosenbrock (f8, f9).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    diff = (z[:-1] ** 2) - z[1:]
+    obj = (100.0 * (diff**2) + (z[:-1] - 1.0) ** 2).sum()
+    return obj
+
+
+# --- Family 3: High conditioning, unimodal (f10-f14) ---
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _ellipsoidal_rotated_core_jit(y: np.ndarray, weights: np.ndarray) -> float:
+    """
+    JIT-optimized ellipsoidal_rotated (f10).
+
+    Args:
+        y (np.ndarray): Rotated and shifted input vector.
+        weights (np.ndarray): Per-coordinate weights.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(y)
+    # Inline T_osz
+    z = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        xi = y[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+        z[i] = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+
+    return (weights * (z**2)).sum()
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _discus_core_jit(y: np.ndarray) -> float:
+    """
+    JIT-optimized discus (f11).
+
+    Args:
+        y (np.ndarray): Rotated and shifted input vector.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(y)
+    # Inline T_osz
+    z = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        xi = y[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+        z[i] = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+
+    obj = 1e6 * (z[0] ** 2) + (z[1:] ** 2).sum()
+    return obj
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _bent_cigar_core_jit(y: np.ndarray, R: np.ndarray) -> float:
+    """
+    JIT-optimized bent_cigar (f12).
+
+    Args:
+        y (np.ndarray): Rotated and shifted input vector.
+        R (np.ndarray): First orthonormal rotation matrix (D x D).
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(y)
+    # Inline T_asy
+    y2 = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        if y[i] > 0.0:
+            exponent = 1.0 + 0.5 * (i / (D - 1)) * np.sqrt(y[i])
+            y2[i] = y[i] ** exponent
+        else:
+            y2[i] = y[i]
+
+    z = R.dot(y2)
+    obj = (z[0] ** 2) + 1e6 * (z[1:] ** 2).sum()
+    return obj
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _sharp_ridge_core_jit(z: np.ndarray) -> float:
+    """
+    JIT-optimized sharp_ridge (f13).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    tail_norm = np.sqrt((z[1:] ** 2).sum())
+    obj = (z[0] ** 2) + 100.0 * tail_norm
+    return obj
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _different_powers_core_jit(z: np.ndarray, exponents: np.ndarray) -> float:
+    """
+    JIT-optimized different_powers (f14).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+        exponents (np.ndarray): Per-coordinate exponents.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    powered = np.abs(z) ** exponents
+    sum_val = powered.sum()
+    obj = np.sqrt(sum_val)
+    return obj
+
+
+# --- Family 4: Multimodal, adequate global structure (f15-f19) ---
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _rastrigin_rotated_core_jit(
+    x: np.ndarray, x_opt: np.ndarray, R: np.ndarray, Q: np.ndarray, lam: np.ndarray
+) -> float:
+    """
+    JIT-optimized rastrigin_rotated (f15).
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        R (np.ndarray): First orthonormal rotation matrix (D x D).
+        Q (np.ndarray): Second orthonormal rotation matrix (D x D).
+        lam (np.ndarray): Diagonal of the scaling matrix Λ.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(x)
+    y = R.dot(x - x_opt)
+
+    # Inline T_osz
+    z = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        xi = y[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+        z[i] = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+
+    # Inline T_asy
+    y2 = np.empty(D, dtype=np.float64)
+    for i in range(D):
+        if z[i] > 0.0:
+            exponent = 1.0 + 0.2 * (i / (D - 1)) * np.sqrt(z[i])
+            y2[i] = z[i] ** exponent
+        else:
+            y2[i] = z[i]
+
+    y3 = Q.dot(y2)
+    y4 = lam * y3
+    z_final = R.dot(y4)
+
+    obj = 10.0 * (D - np.cos(2.0 * np.pi * z_final).sum()) + (z_final**2).sum()
+    return obj
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _weierstrass_core_jit(z: np.ndarray, f0: float, pen: float) -> float:
+    """
+    JIT-optimized weierstrass (f16).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+        f0 (float): Constant that normalizes the inner sum at the optimum.
+        pen (float): Boundary penalty at the original point.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(z)
+    inner = 0.0
+    for i in range(D):
+        for k in range(12):
+            a_k = 0.5**k
+            b_k = 3.0**k
+            inner += a_k * np.cos(2.0 * np.pi * b_k * (z[i] + 0.5))
+    inner_mean = inner / float(D)
+    core = inner_mean - f0
+    return 10.0 * (core**3) + (10.0 / float(D)) * pen
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _schaffers_f7_core_jit(z: np.ndarray, pen: float) -> float:
+    """
+    JIT-optimized schaffers_f7 (f17, f18).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+        pen (float): Boundary penalty at the original point.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(z)
+    s = np.sqrt(z[:-1] ** 2 + z[1:] ** 2)
+    sqrt_s = np.sqrt(s)
+    term = sqrt_s + sqrt_s * (np.sin(50.0 * (s**0.2)) ** 2)
+    mean_term = term.sum() / float(D - 1)
+    return (mean_term**2) + 10.0 * pen
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _griewank_rosenbrock_core_jit(z: np.ndarray) -> float:
+    """
+    JIT-optimized griewank_rosenbrock (f19).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(z)
+    s = 100.0 * ((z[:-1] ** 2 - z[1:]) ** 2) + (z[:-1] - 1.0) ** 2
+    core = (s / 4000.0 - np.cos(s)).sum()
+    return (10.0 / float(D - 1)) * core + 10.0
+
+
+# --- Family 5: Multimodal, weak global structure (f20-f24) ---
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _schwefel_core_jit(
+    x_hat: np.ndarray, two_abs_xopt: np.ndarray, lam: np.ndarray
+) -> np.ndarray:
+    """
+    JIT-optimized z_hat build for schwefel (f20).
+
+    Args:
+        x_hat (np.ndarray): Sign-adjusted input vector, 2 * sign(x_opt) * x.
+        two_abs_xopt (np.ndarray): Vector 2 * |x_opt|.
+        lam (np.ndarray): Diagonal of the scaling matrix Λ.
+
+    Returns:
+        np.ndarray: Transformed vector z.
+    """
+    D = len(x_hat)
+    z_hat = np.empty(D, dtype=np.float64)
+    z_hat[0] = x_hat[0]
+    for i in range(D - 1):
+        z_hat[i + 1] = x_hat[i + 1] + 0.25 * (x_hat[i] - two_abs_xopt[i])
+    z = 100.0 * (lam * (z_hat - two_abs_xopt) + two_abs_xopt)
+    return z
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _gallagher_peaks_jit(
+    x: np.ndarray,
+    y: np.ndarray,
+    R: np.ndarray,
+    w: np.ndarray,
+    cdiags: np.ndarray,
+    D: int,
+    n_peaks: int,
+) -> float:
+    """
+    JIT-optimized peak finding for gallagher (f21, f22).
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        y (np.ndarray): Peak locations, one row per peak.
+        R (np.ndarray): First orthonormal rotation matrix (D x D).
+        w (np.ndarray): Peak weights.
+        cdiags (np.ndarray): Diagonals of the peak matrices C_i, one row per peak.
+        D (int): Problem dimension.
+        n_peaks (int): Number of peaks.
+
+    Returns:
+        float: Largest weighted peak value at x.
+    """
+    best = -np.inf
+    for i in range(n_peaks):
+        diff = x - y[i, :]
+        u = R.dot(diff)
+        quad = (cdiags[i, :] * (u**2)).sum()
+        val = w[i] * np.exp(-quad / (2.0 * float(D)))
+        if val > best:
+            best = val
+    return best
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _katsuura_core_jit(z: np.ndarray) -> float:
+    """
+    JIT-optimized katsuura (f23).
+
+    Args:
+        z (np.ndarray): Transformed input vector.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    D = len(z)
+    prod_val = 1.0
+    for i in range(D):
+        inner = 0.0
+        for j in range(1, 33):
+            pow2 = 2.0**j
+            v = pow2 * z[i]
+            frac = np.abs(v - np.round(v)) / pow2
+            inner += frac
+        prod_val *= 1.0 + (i + 1.0) * inner
+    exponent = 10.0 / (float(D) ** 1.2)
+    return (10.0 / (float(D) ** 2)) * (prod_val**exponent) - (10.0 / (float(D) ** 2))
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def _lunacek_birastrigin_core_jit(
+    x_hat: np.ndarray, z: np.ndarray, mu0: float, mu1: float, d: float, s: float, D: int
+) -> float:
+    """
+    JIT-optimized lunacek_birastrigin (f24).
+
+    Args:
+        x_hat (np.ndarray): Sign-adjusted input vector, 2 * sign(x_opt) * x.
+        z (np.ndarray): Transformed input vector.
+        mu0 (float): Center of the first funnel.
+        mu1 (float): Center of the second funnel.
+        d (float): Depth offset of the second funnel.
+        s (float): Curvature of the second funnel.
+        D (int): Problem dimension.
+
+    Returns:
+        float: Function value, excluding f_opt and any term added by the caller.
+    """
+    term1 = ((x_hat - mu0) ** 2).sum()
+    term2 = d * float(D) + s * ((x_hat - mu1) ** 2).sum()
+    funnel = min(term1, term2)
+    ras = 10.0 * (float(D) - np.cos(2.0 * np.pi * z).sum())
+    return funnel + ras
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def T_osz_jit(x: np.ndarray) -> np.ndarray:
+    """
+    JIT-compiled oscillatory transformation
+
+    Apply the oscillatory transformation T_osz to each component of x.
+    The transform introduces nonlinearity via sine perturbations on the log scale.
+
+    Args:
+        x (np.ndarray): Input vector.
+
+    Returns:
+        np.ndarray: Transformed vector of the same shape as x.
+    """
+    z = np.empty_like(x)
+    for i in range(len(x)):
+        xi = x[i]
+        if xi != 0.0:
+            x_hat = np.log(np.abs(xi))
+        else:
+            x_hat = 0.0
+
+        if xi > 0.0:
+            c1, c2, sgn = 10.0, 7.9, 1.0
+        elif xi < 0.0:
+            c1, c2, sgn = 5.5, 3.1, -1.0
+        else:
+            c1 = c2 = sgn = 0.0
+
+        z[i] = sgn * np.exp(x_hat + 0.049 * (np.sin(c1 * x_hat) + np.sin(c2 * x_hat)))
+
+    return z
+
+
+@jit(nopython=True, cache=True, fastmath=True)
+def T_asy_jit(x: np.ndarray, beta: float = 0.2) -> np.ndarray:
+    """
+    JIT-compiled asymmetric transformation
+
+    Apply the asymmetric transformation T_asy to the input vector.
+    Positive components are raised to a power that increases linearly with their index.
+
+    Args:
+        x (np.ndarray): Input vector.
+        beta (float, optional): Asymmetry parameter. Defaults to 0.2.
+
+    Returns:
+        np.ndarray: Transformed vector with the same shape as x.
+    """
+    dim = len(x)
+    z = np.empty_like(x)
+    for i in range(dim):
+        if x[i] > 0.0:
+            exponent = 1.0 + beta * (i / (dim - 1)) * np.sqrt(x[i])
+            z[i] = x[i] ** exponent
+        else:
+            z[i] = x[i]
+    return z
+
+
+# ========================================================================
+# Public API Functions
+# ========================================================================
+
+
 def f_penalty(x: np.ndarray) -> float:
     """
     Compute a quadratic penalty for components of x outside the range [-5, 5].
@@ -328,7 +725,7 @@ def f_penalty(x: np.ndarray) -> float:
     Returns:
         float: Sum of squared violations max(0, |x_i| - 5)^2 for all components.
     """
-    return np.sum(np.maximum(0.0, np.abs(x) - 5.0) ** 2)
+    return f_penalty_jit(x)
 
 
 def generate_rotation_matrix(dim: int, seed: int = None) -> np.ndarray:
@@ -360,23 +757,7 @@ def T_osz(x: np.ndarray) -> np.ndarray:
     Returns:
         np.ndarray: Transformed vector of the same shape as x.
     """
-    z = np.zeros_like(x, dtype=float)
-    for i, xi in enumerate(x):
-        if xi != 0.0:
-            x_hat = math.log(abs(xi))
-        else:
-            x_hat = 0.0
-        if xi > 0.0:
-            c1, c2, sgn = 10.0, 7.9, 1.0
-        elif xi < 0.0:
-            c1, c2, sgn = 5.5, 3.1, -1.0
-        else:
-            c1 = c2 = 0.0
-            sgn = 0.0
-        z[i] = sgn * math.exp(
-            x_hat + 0.049 * (math.sin(c1 * x_hat) + math.sin(c2 * x_hat))
-        )
-    return z
+    return T_osz_jit(x)
 
 
 def T_asy(x: np.ndarray, beta: float = 0.2) -> np.ndarray:
@@ -392,48 +773,273 @@ def T_asy(x: np.ndarray, beta: float = 0.2) -> np.ndarray:
     Returns:
         np.ndarray: Transformed vector with the same shape as x.
     """
+    return T_asy_jit(x, beta)
+
+
+def _lambda_diag(alpha: float, dim: int) -> np.ndarray:
+    """
+    Build the diagonal entries of the BBOB scaling matrix Λ_alpha.
+
+    For dim >= 2, the i-th diagonal entry is:
+        λ_i = alpha^(0.5 * (i)/(dim-1))   for i=0..dim-1
+    which corresponds to α^{1/2 * (i-1)/(D-1)} with 1-based indexing.
+
+    For dim == 1, Λ_alpha degenerates to [1.0].
+
+    Args:
+        alpha (float): Conditioning base α (e.g., 10).
+        dim (int): Dimension D.
+
+    Returns:
+        np.ndarray: Vector of length dim with diagonal entries.
+    """
+    if dim <= 1:
+        return np.ones(1, dtype=float)
+    exponents = 0.5 * (np.arange(dim, dtype=float) / (dim - 1))
+    return (float(alpha) ** exponents).astype(float)
+
+
+def bbob2013_rastrigin(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Rastrigin Function (f3), separable with symmetry-breaking transforms.
+
+        f3(x) = 10 * (D - Σ cos(2π z_i)) + ||z||^2 + f_opt
+        z = Λ_10 * T_asy^{0.2}( T_osz(x - x_opt) )
+
+    where Λ_10 is diagonal with entries 10^{0.5*(i-1)/(D-1)} (1-based indexing).
+
+    The T_osz and T_asy transforms reduce symmetry and regularity compared to the
+    classical Rastrigin function.
+
+    Args:
+        x (np.ndarray): Input vector (length D).
+        x_opt (np.ndarray): Optimum location (length D).
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for a uniform signature across BBOB functions).
+
+    Returns:
+        float: Function value at x.
+    """
     D = len(x)
-    z = np.zeros_like(x, dtype=float)
-    for i, xi in enumerate(x):
-        if xi > 0.0:
-            exponent = 1.0 + beta * (i / (D - 1)) * math.sqrt(xi)
-            z[i] = xi**exponent
-        else:
-            z[i] = xi
-    return z
+    lam = _lambda_diag(alpha=10.0, dim=D)
+
+    obj = _rastrigin_core_jit(x, x_opt, lam)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_linear_slope(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Linear Slope Function (f5), separable.
+
+        f5(x) = Σ_{i=1}^D ( 5*|s_i| - s_i*z_i ) + f_opt
+        s_i = sign(x_opt_i) * 10^{(i-1)/(D-1)}
+
+        z_i = x_i       if x_opt_i * x_i < 5^2
+              x_opt_i   otherwise
+
+    The optimum is on the domain boundary (x_opt_i ∈ {+5, -5}). This implementation
+    assumes that the provided x_opt already satisfies this property.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Boundary optimum vector of length D with entries in {±5}.
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for signature consistency across BBOB functions).
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+
+    # s_i = sign(x_opt_i) * 10^{(i-1)/(D-1)}
+    if D <= 1:
+        scales = np.ones(1, dtype=float)
+    else:
+        scales = 10.0 ** (np.arange(D, dtype=float) / (D - 1))
+    s = np.sign(x_opt) * scales
+
+    # z_i = x_i if x_opt_i * x_i < 25, else z_i = x_opt_i
+    z = np.where((x_opt * x) < 25.0, x, x_opt)
+
+    obj = np.sum(5.0 * np.abs(s) - s * z)
+    return float(obj + f_opt)
+
+
+def bbob2013_sphere(x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int) -> float:
+    """
+    BBOB Sphere Function (f1), separable.
+
+        f1(x) = ||z||^2 + f_opt
+        z = x - x_opt
+
+    This is the simplest continuous benchmark: unimodal, symmetric, and
+    rotationally invariant (the underlying quadratic form is isotropic).
+
+    Args:
+        x (np.ndarray): Input vector (length D).
+        x_opt (np.ndarray): Optimum location (length D).
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for a uniform signature across BBOB functions).
+
+    Returns:
+        float: Function value at x.
+    """
+    z = x - x_opt
+    return float(np.sum(z**2) + f_opt)
 
 
 def bbob2013_ellipsoidal(
     x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
 ) -> float:
     """
-    Compute the BBOB 2013 ellipsoidal (rotated) function value.
+    BBOB Ellipsoidal Function (f2), separable.
 
-    Steps:
-      1. Shift x by the optimal vector x_opt.
-      2. Apply a random rotation.
-      3. Apply the oscillatory transform T_osz.
-      4. Weight squared components by an exponential scale.
-      5. Add a boundary penalty and the base optimum value.
+        f2(x) = Σ_{i=1}^D 10^{6 * (i-1)/(D-1)} * z_i^2 + f_opt
+        z = T_osz(x - x_opt)
+
+    This function is unimodal and ill-conditioned with exponentially increasing
+    axis scaling. The oscillatory transform T_osz breaks symmetry.
 
     Args:
-        x (np.ndarray): Input vector.
-        x_opt (np.ndarray): Optimal shift vector.
-        f_opt (float): Base optimal function value.
-        seed (int): Seed for the rotation matrix.
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Optimum location of length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for signature consistency across BBOB functions).
 
     Returns:
-        float: The function value f(x) = sum(weights * z_i^2) + 1e6 * penalty(x) + f_opt.
+        float: Function value at x.
     """
     D = len(x)
-    x_shifted = x - x_opt
+    z = T_osz(x - x_opt)
+
+    if D <= 1:
+        weights = np.ones(1, dtype=float)
+    else:
+        weights = 10.0 ** (6.0 * (np.arange(D, dtype=float) / (D - 1)))
+
+    return float(np.sum(weights * (z**2)) + f_opt)
+
+
+def bbob2013_step_ellipsoidal(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Step Ellipsoidal Function (f7), non-separable.
+
+        f7(x) = 0.1 * max( |zhat_1| / 1e4 ,  Σ_{i=1}^D 10^{2*(i-1)/(D-1)} * z_i^2 )
+                + f_penalty(x) + f_opt
+
+    with
+        zhat = Λ_10 * R * (x - x_opt)
+        ztilde_i = round-procedure(zhat_i) producing plateaus:
+            ztilde_i = floor(0.5 + zhat_i)                 if |zhat_i| > 0.5
+                       floor(0.5 + 10*zhat_i) / 10         otherwise
+        z = Q * ztilde
+
+    where R and Q are orthonormal rotation matrices (independent), and Λ_10 is
+    diagonal with entries 10^{(i-1)/(D-1)}.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Optimum location of length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the random rotations (R uses seed, Q uses seed+1).
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    y = x - x_opt
+
     R = generate_rotation_matrix(D, seed=seed)
-    y = R.dot(x_shifted)
-    z = T_osz(y)
-    exponents = np.linspace(0, 1, D)
-    weights = 10 ** (6 * exponents)
-    obj = np.sum(weights * (z**2))
-    return obj + 1e6 * f_penalty(x) + f_opt
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+
+    if D <= 1:
+        lam10 = np.ones(1, dtype=float)
+        weights = np.ones(1, dtype=float)
+    else:
+        idx = np.arange(D, dtype=float)
+        lam10 = 10.0 ** (idx / (D - 1))
+        weights = 10.0 ** (2.0 * (idx / (D - 1)))
+
+    zhat = lam10 * (R.dot(y))
+
+    core_val = _step_ellipsoidal_core_jit(zhat, Q, weights)
+
+    obj = core_val + float(f_penalty(x)) + f_opt
+    return float(obj)
+
+
+def bbob2013_rosenbrock_original(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Rosenbrock Function, original (f8).
+
+        f8(x) = Σ_{i=1}^{D-1} [ 100 * (z_i^2 - z_{i+1})^2 + (z_i - 1)^2 ] + f_opt
+
+        z = a * (x - x_opt) + 1
+        a = max(1, sqrt(D)/8)
+
+    so that z_opt = 1 at x = x_opt.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Optimum location of length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for signature consistency across BBOB functions).
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    a = max(1.0, math.sqrt(D) / 8.0)
+    z = a * (x - x_opt) + 1.0
+
+    obj = _rosenbrock_core_jit(z)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_rosenbrock_rotated(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Rosenbrock Function, rotated (f9).
+
+        f9(x) = Σ_{i=1}^{D-1} [ 100 * (z_i^2 - z_{i+1})^2 + (z_i - 1)^2 ] + f_opt
+
+        z = a * (R * (x - x_opt)) + 0.5
+        a = max(1, sqrt(D)/8)
+
+    where R is an orthonormal rotation matrix (seeded by `seed`).
+    The minimum f_opt is reached at z = 1, i.e. at x_opt + R^T * (0.5 / a) * 1, so x_opt is
+    the instance shift and not the minimizer of this function.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift of length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the rotation matrix R.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    a = max(1.0, math.sqrt(D) / 8.0)
+
+    R = generate_rotation_matrix(D, seed=seed)
+    y = R.dot(x - x_opt)
+    z = a * y + 0.5
+
+    obj = _rosenbrock_core_jit(z)
+
+    return float(obj + f_opt)
 
 
 def bbob2013_buche_rastrigin(
@@ -444,24 +1050,30 @@ def bbob2013_buche_rastrigin(
 
     z_i = s_i * T_osz(x_i - x_opt_i)
     f(x) = 10 * (D − Σ cos(2π z_i)) + Σ z_i² + 100 * f_penalty(x) + f_opt
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for a uniform signature across BBOB functions).
+
+    Returns:
+        float: Function value at x.
     """
     D = len(x)
 
-    x_shifted = x - x_opt
-
-    y = T_osz(x_shifted)
-
     exponents = 0.5 * np.arange(D) / (D - 1)
     s = 10**exponents
+
+    # Precompute s scaling
+    x_shifted = x - x_opt
+    y = T_osz(x_shifted)
     odd_idx = np.arange(D) % 2 == 0
     pos_idx = y > 0
     s[odd_idx & pos_idx] *= 10
+    obj = _buche_rastrigin_core_jit(x, x_opt, s)
 
-    z = s * y
-
-    obj = 10.0 * (D - np.cos(2.0 * math.pi * z).sum()) + np.square(z).sum()
     obj += 100.0 * f_penalty(x)
-
     return obj + f_opt
 
 
@@ -469,7 +1081,7 @@ def bbob2013_attractive_sector(
     x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
 ) -> float:
     """
-    Corrected BBOB 2013 Attractive Sector (F6).
+    BBOB 2013 Attractive Sector (F6).
 
       f6(x) = T_osz( [ Σ_{i=1}^D ( s_i * z_i )^2 ]^0.9 )  +  f_opt
 
@@ -496,30 +1108,27 @@ def bbob2013_attractive_sector(
       float: Value of the BBOB Attractive Sector function at x.
     """
     D = len(x)
-
     x_shifted = x - x_opt
 
     R = generate_rotation_matrix(D, seed=seed)
     Q = generate_rotation_matrix(D, seed=seed + 1)
 
-    exponents = np.linspace(0.0, 1.0, D)  # [0, 1/(D–1), 2/(D–1), …, 1]
-    lam10_diag = 10.0**exponents  # 10^{(i–1)/(D–1)}
-    Lambda10 = np.diag(lam10_diag)  # shape (D, D)
+    exponents = np.linspace(0.0, 1.0, D)
+    lam10_diag = 10.0**exponents
+    Lambda10 = np.diag(lam10_diag)
 
-    y1 = R.dot(x_shifted)  # apply R
-    y2 = Lambda10.dot(y1)  # apply Λ^{10}
-    z = Q.dot(y2)  # apply Q
+    y1 = R.dot(x_shifted)
+    y2 = Lambda10.dot(y1)
+    z = Q.dot(y2)
 
-    s = np.where(z * x_opt > 0.0, 100.0, 1.0)  # length D
-    inner = float(np.sum((s * z) ** 2))
-    u = inner**0.9
-    t_val = float(T_osz(np.array([u]))[0])
+    t_val = _attractive_sector_core_jit(z, x_opt)
+
     return t_val + f_opt
 
 
 def bbob2013_discus(x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int) -> float:
     """
-    Corrected BBOB 2013 Discus Function (F11):
+    BBOB 2013 Discus Function (F11):
 
       f(x) = 10^6 * z_1^2 + ∑_{i=2}^D z_i^2 + f_opt,
 
@@ -540,8 +1149,9 @@ def bbob2013_discus(x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int) -
     x_shifted = x - x_opt
     R = generate_rotation_matrix(D, seed=seed)
     y = R.dot(x_shifted)
-    z = T_osz(y)
-    obj = 1e6 * (z[0] ** 2) + np.sum(z[1:] ** 2)
+
+    obj = _discus_core_jit(y)
+
     return obj + f_opt
 
 
@@ -549,21 +1159,20 @@ def bbob2013_bent_cigar(
     x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
 ) -> float:
     """
-    Corrected BBOB 2013 Bent Cigar Function (F12):
+    BBOB 2013 Bent Cigar Function (F12):
 
       f(x) = z_1^2 + 10^6 * ∑_{i=2}^D z_i^2 + f_opt,
 
     where:
-      - z = R2 @ T_asy^{(β=0.5)}( R1 @ (x - x_opt) )
-      - R1, R2 are two independent random orthonormal matrices
-        (seeded by `seed` and `seed+1` respectively)
+      - z = R @ T_asy^{(β=0.5)}( R @ (x - x_opt) )
+      - R is a random orthonormal matrix (seeded by `seed`), applied twice
       - T_asy uses β = 0.5
 
     Args:
         x (np.ndarray): Input vector of length D.
         x_opt (np.ndarray): Shift (optimum location), length D.
         f_opt (float): Known optimum function value.
-        seed (int): Seed for generating R1 and R2.
+        seed (int): Seed for generating R.
 
     Returns:
         float: Function value of the Bent Cigar function at x.
@@ -571,21 +1180,55 @@ def bbob2013_bent_cigar(
     D = len(x)
 
     x_shifted = x - x_opt
-    R1 = generate_rotation_matrix(D, seed=seed)
-    R2 = generate_rotation_matrix(D, seed=seed + 1)
-    y = R1.dot(x_shifted)
-    y2 = T_asy(y, beta=0.5)
-    z = R2.dot(y2)
-    obj = (z[0] ** 2) + 1e6 * np.sum(z[1:] ** 2)
+    R = generate_rotation_matrix(D, seed=seed)
+    y = R.dot(x_shifted)
+
+    obj = _bent_cigar_core_jit(y, R)
 
     return obj + f_opt
+
+
+def bbob2013_ellipsoidal_rotated(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB Ellipsoidal Function, rotated / non-separable (f10).
+
+        f10(x) = Σ_{i=1}^D 10^{6 * (i-1)/(D-1)} * z_i^2 + f_opt
+        z = T_osz( R * (x - x_opt) )
+
+    where R is an orthonormal rotation matrix (seeded by `seed`). This function is the
+    non-separable counterpart of the separable ellipsoidal function (f2).
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Optimum location of length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the rotation matrix R.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+
+    R = generate_rotation_matrix(D, seed=seed)
+    y = R.dot(x - x_opt)
+
+    if D <= 1:
+        weights = np.ones(1, dtype=float)
+    else:
+        weights = 10.0 ** (6.0 * (np.arange(D, dtype=float) / (D - 1)))
+
+    obj = _ellipsoidal_rotated_core_jit(y, weights)
+
+    return float(obj + f_opt)
 
 
 def bbob2013_sharp_ridge(
     x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
 ) -> float:
     """
-    Corrected BBOB 2013 Sharp Ridge Function (F13).
+    BBOB 2013 Sharp Ridge Function (F13).
 
       f13(x) = z₁² + 100 * sqrt( ∑_{i=2}^D zᵢ² ) + f_opt
 
@@ -607,28 +1250,21 @@ def bbob2013_sharp_ridge(
     """
     D = len(x)
 
-    # 1) shift
     x_shifted = x - x_opt
 
-    # 2) generate two independent rotations R and Q
     R = generate_rotation_matrix(D, seed=seed)
     Q = generate_rotation_matrix(D, seed=seed + 1)
 
-    # 3) build diagonal matrix Λ^{10} with entries 10^((i-1)/(D-1))
-    exponents = np.linspace(0.0, 1.0, D)  # [0, 1/(D-1), 2/(D-1), …, 1]
-    lam10_diag = 10.0**exponents  # shape (D,), lam10_diag[i] = 10^((i)/(D-1))
-    Lambda10 = np.diag(lam10_diag)  # shape (D, D)
+    exponents = np.linspace(0.0, 1.0, D)
+    lam10_diag = 10.0**exponents
+    Lambda10 = np.diag(lam10_diag)
 
-    # 4) compute z = Q @ Λ^{10} @ R @ (x - x_opt)
-    y1 = R.dot(x_shifted)  # apply R
-    y2 = Lambda10.dot(y1)  # apply Λ^{10}
-    z = Q.dot(y2)  # apply Q
+    y1 = R.dot(x_shifted)
+    y2 = Lambda10.dot(y1)
+    z = Q.dot(y2)
 
-    # 5) compute objective: z[0]^2 + 100 * sqrt(sum_{i=2}^D z[i]^2)
-    tail_norm = math.sqrt(np.sum(z[1:] ** 2))
-    obj = (z[0] ** 2) + 100.0 * tail_norm
+    obj = _sharp_ridge_core_jit(z)
 
-    # 6) add f_opt
     return obj + f_opt
 
 
@@ -636,7 +1272,7 @@ def bbob2013_different_powers(
     x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
 ) -> float:
     """
-    Corrected BBOB 2013 Different Powers Function (F14).
+    BBOB 2013 Different Powers Function (F14).
 
       f14(x) = sqrt( Σ_{i=1}^D | z_i |^{ 2 + 4 * (i-1)/(D-1) } )  +  f_opt
 
@@ -664,167 +1300,601 @@ def bbob2013_different_powers(
 
     z = R.dot(x_shifted)
 
-    exponents = 2.0 + 4.0 * np.linspace(
-        0.0, 1.0, D
-    )  # yields 2, 2+4/(D-1), 2+8/(D-1), …, 6
+    exponents = 2.0 + 4.0 * np.linspace(0.0, 1.0, D)
 
-    powered = np.abs(z) ** exponents
-    sum_val = float(np.sum(powered))
-
-    obj = math.sqrt(sum_val)
+    obj = _different_powers_core_jit(z, exponents)
 
     return obj + f_opt
 
 
-_fn_name_map = {
-    "bbob_2013_ellipsoidal": bbob2013_ellipsoidal,
-    "bbob_2013_buche_rastrigin": bbob2013_buche_rastrigin,
-    "bbob_2013_attractive_sector": bbob2013_attractive_sector,
-    "bbob_2013_discus": bbob2013_discus,
-    "bbob_2013_bent_cigar": bbob2013_bent_cigar,
-    "bbob_2013_sharp_ridge": bbob2013_sharp_ridge,
-    "bbob_2013_different_powers": bbob2013_different_powers,
+def bbob2013_rastrigin_rotated(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB 2013 Rastrigin Function, non-separable (f15):
+
+        f15(x) = 10 * ( D - Σ cos(2π z_i) ) + ||z||^2 + f_opt
+        z = R · Λ^{10} · Q · T_asy^{0.2}( T_osz( R · (x - x_opt) ) )
+
+    Here R and Q are orthonormal rotation matrices, and the same R is used
+    both before and after scaling.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+    lam = _lambda_diag(alpha=10.0, dim=D)
+
+    obj = _rastrigin_rotated_core_jit(x, x_opt, R, Q, lam)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_weierstrass(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB 2013 Weierstrass Function (f16):
+
+        f16(x) = 10 * ( ( 1/D * Σ_i Σ_{k=0}^{11} (1/2^k) cos(2π 3^k (z_i + 1/2)) ) - f0 )^3
+                 + (10/D) f_pen(x) + f_opt
+
+        z = R · Λ^{1/100} · Q · T_osz( R · (x - x_opt) )
+        f0 = Σ_{k=0}^{11} (1/2^k) cos(2π 3^k * 1/2)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+    lam = _lambda_diag(alpha=1.0 / 100.0, dim=D)
+
+    # Compute z
+    y = x - x_opt
+    y = R.dot(y)
+    y = T_osz(y)
+    y = Q.dot(y)
+    y = lam * y
+    z = R.dot(y)
+
+    # Compute f0 constant
+    ks = np.arange(0, 12, dtype=float)
+    a_k = 0.5**ks
+    b_k = 3.0**ks
+    f0 = float(np.sum(a_k * np.cos(2.0 * math.pi * b_k * 0.5)))
+
+    pen = float(f_penalty(x))
+
+    obj = _weierstrass_core_jit(z, f0, pen)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_schaffers_f7(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB 2013 Schaffers F7 Function (f17):
+
+        f17(x) = ( 1/(D-1) Σ_{i=1}^{D-1} [ sqrt(s_i) + sqrt(s_i) sin^2(50 s_i^{1/5}) ] )^2
+                 + 10 f_pen(x) + f_opt
+
+        z = Λ^{10} · Q · T_asy^{0.5}( R · (x - x_opt) )
+        s_i = sqrt(z_i^2 + z_{i+1}^2)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+    lam = _lambda_diag(alpha=10.0, dim=D)
+
+    y = x - x_opt
+    y = R.dot(y)
+    y = T_asy(y, beta=0.5)
+    y = Q.dot(y)
+    z = lam * y
+
+    pen = float(f_penalty(x))
+
+    obj = _schaffers_f7_core_jit(z, pen)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_schaffers_f7_illcond(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB 2013 Schaffers F7 Function, moderately ill-conditioned (f18):
+
+        Same as f17 but with:
+        z = Λ^{1000} · Q · T_asy^{0.5}( R · (x - x_opt) )
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+    lam = _lambda_diag(alpha=1000.0, dim=D)
+
+    y = x - x_opt
+    y = R.dot(y)
+    y = T_asy(y, beta=0.5)
+    y = Q.dot(y)
+    z = lam * y
+
+    pen = float(f_penalty(x))
+
+    obj = _schaffers_f7_core_jit(z, pen)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_griewank_rosenbrock(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    BBOB 2013 Composite Griewank-Rosenbrock Function F8F2 (f19):
+
+        f19(x) = 10/(D-1) Σ_{i=1}^{D-1} ( s_i/4000 - cos(s_i) ) + 10 + f_opt
+        z = a · R · (x - x_opt) + 0.5,  where a = max(1, sqrt(D)/8)
+        s_i = 100 (z_i^2 - z_{i+1})^2 + (z_i - 1)^2
+
+    The minimum is reached at z = 1, so x_opt is the instance shift and not the minimizer.
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    D = len(x)
+    a = max(1.0, math.sqrt(D) / 8.0)
+    R = generate_rotation_matrix(D, seed=seed)
+    y = R.dot(x - x_opt)
+    z = a * y + 0.5
+
+    obj = _griewank_rosenbrock_core_jit(z)
+
+    return float(obj + f_opt)
+
+
+def bbob2013_schwefel(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    Schwefel Function (f20), using the definition with 2*|x_opt|.
+
+      f20(x) = - 1/(100D) * Σ z_i sin(sqrt(|z_i|)) + 4.189828872724339
+               + 100 f_pen(z/100) + f_opt
+
+      x_hat = 2 * 1^{±} ⊗ x
+
+      z_hat_1 = x_hat_1
+      z_hat_{i+1} = x_hat_{i+1} + 0.25 * (x_hat_i - 2*|x_opt_i|),  i=1..D-1
+
+      z = 100 * ( Λ^{10} ⊗ (z_hat - 2*|x_opt|) + 2*|x_opt| )
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Unused (kept for a uniform signature across BBOB functions).
+
+    Returns:
+        float: Function value at x.
+    """
+    x = np.asarray(x, dtype=float)
+    x_opt = np.asarray(x_opt, dtype=float)
+    D = len(x)
+
+    one_pm = np.sign(x_opt)
+    x_hat = 2.0 * one_pm * x
+    two_abs_xopt = 2.0 * np.abs(x_opt)
+    lam = _lambda_diag(alpha=10.0, dim=D)
+
+    z = _schwefel_core_jit(x_hat, two_abs_xopt, lam)
+
+    core = float(np.sum(z * np.sin(np.sqrt(np.abs(z)))))
+    pen = float(f_penalty(z / 100.0))
+
+    obj = -(1.0 / (100.0 * float(D))) * core + 4.189828872724339 + 100.0 * pen
+    return float(obj + f_opt)
+
+
+def _gallagher_weights(n_peaks: int) -> np.ndarray:
+    """
+    w_1 = 10
+    w_i = 1.1 + 8 * (i-2)/(n_peaks-2)   for i = 2..n_peaks
+
+    Args:
+        n_peaks (int): Number of peaks.
+
+    Returns:
+        np.ndarray: Peak weights, length n_peaks.
+    """
+    w = np.empty(n_peaks, dtype=float)
+    w[0] = 10.0
+    denom = float(n_peaks - 2)
+    for i in range(2, n_peaks + 1):  # 1-based i
+        w[i - 1] = 1.1 + 8.0 * float(i - 2) / denom
+    return w
+
+
+def _gallagher_alphas(seed: int, n_peaks: int) -> np.ndarray:
+    """
+    α_1 = 1000
+    α_i for i=2..n_peaks drawn uniformly without replacement from:
+      { 1000^{2j/(n_peaks-2)} | j = 0..(n_peaks-2) }
+
+    Args:
+        seed (int): Seed used to shuffle the pool of α values.
+        n_peaks (int): Number of peaks.
+
+    Returns:
+        np.ndarray: Conditioning of every peak, length n_peaks.
+    """
+    rng = np.random.RandomState(seed)
+    k = n_peaks - 2
+    alpha_pool = np.array(
+        [1000.0 ** (2.0 * j / float(k)) for j in range(k + 1)], dtype=float
+    )
+    rng.shuffle(alpha_pool)
+
+    alphas = np.empty(n_peaks, dtype=float)
+    alphas[0] = 1000.0 if n_peaks != 21 else 1000.0**2
+    alphas[1:] = alpha_pool[: n_peaks - 1]
+    return alphas
+
+
+def _gallagher_Cdiag(alpha: float, dim: int, perm: np.ndarray) -> np.ndarray:
+    """
+    C_i = Λ^{α_i} / α_i^{1/4} with randomly permuted diagonal elements.
+    Implemented as a diagonal vector (element-wise multiplication in the quadratic form).
+
+    Args:
+        alpha (float): Conditioning base α.
+        dim (int): Problem dimension.
+        perm (np.ndarray): Permutation applied to the diagonal.
+
+    Returns:
+        np.ndarray: Diagonal of C_i, length D.
+    """
+    lam = _lambda_diag(alpha=float(alpha), dim=dim)
+    lam = lam[perm] / (float(alpha) ** 0.25)
+    return lam
+
+
+def bbob2013_gallagher_101(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    Gallagher's Gaussian 101-me Peaks Function (f21):
+
+      f21(x) = T_osz( 10 - max_i w_i * exp( -1/(2D) * (x-y_i)^T R^T C_i R (x-y_i) ) )^2
+               + f_pen(x) + f_opt
+
+      y_1 = x_opt
+      y_2..y_101 ~ U([-4.9, 4.9]^D)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    x = np.asarray(x, dtype=float)
+    x_opt = np.asarray(x_opt, dtype=float)
+    D = len(x)
+    n_peaks = 101
+
+    rng = np.random.RandomState(seed)
+    R = generate_rotation_matrix(D, seed=seed)
+
+    w = _gallagher_weights(n_peaks)
+    alphas = _gallagher_alphas(seed=seed + 1, n_peaks=n_peaks)
+    perms = [rng.permutation(D) for _ in range(n_peaks)]
+
+    y = np.empty((n_peaks, D), dtype=float)
+    y[0] = x_opt
+    y[1:] = rng.uniform(low=-4.9, high=4.9, size=(n_peaks - 1, D))
+
+    # Precompute all cdiags
+    cdiags = np.empty((n_peaks, D), dtype=float)
+    for i in range(n_peaks):
+        cdiags[i, :] = _gallagher_Cdiag(alphas[i], D, perms[i])
+
+    best = _gallagher_peaks_jit(x, y, R, w, cdiags, D, n_peaks)
+
+    t = 10.0 - best
+    t_osz = float(T_osz(np.array([t], dtype=float))[0])
+
+    obj = (t_osz**2) + float(f_penalty(x))
+    return float(obj + f_opt)
+
+
+def bbob2013_gallagher_21(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    Gallagher's Gaussian 21-hi Peaks Function (f22):
+
+      f22(x) = T_osz( 10 - max_i w_i * exp( -1/(2D) * (x-y_i)^T R^T C_i R (x-y_i) ) )^2
+               + f_pen(x) + f_opt
+
+      y_1 = x_opt
+      y_2..y_21 ~ U([-4.9, 4.9]^D)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    x = np.asarray(x, dtype=float)
+    x_opt = np.asarray(x_opt, dtype=float)
+    D = len(x)
+    n_peaks = 21
+
+    rng = np.random.RandomState(seed)
+    R = generate_rotation_matrix(D, seed=seed)
+
+    w = _gallagher_weights(n_peaks)
+    alphas = _gallagher_alphas(seed=seed + 1, n_peaks=n_peaks)
+    perms = [rng.permutation(D) for _ in range(n_peaks)]
+
+    y = np.empty((n_peaks, D), dtype=float)
+    y[0] = x_opt
+    y[1:] = rng.uniform(low=-4.9, high=4.9, size=(n_peaks - 1, D))
+
+    # Precompute all cdiags
+    cdiags = np.empty((n_peaks, D), dtype=float)
+    for i in range(n_peaks):
+        cdiags[i, :] = _gallagher_Cdiag(alphas[i], D, perms[i])
+
+    best = _gallagher_peaks_jit(x, y, R, w, cdiags, D, n_peaks)
+
+    t = 10.0 - best
+    t_osz = float(T_osz(np.array([t], dtype=float))[0])
+
+    obj = (t_osz**2) + float(f_penalty(x))
+    return float(obj + f_opt)
+
+
+def bbob2013_katsuura(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    Katsuura Function (f23):
+
+      f23(x) = (10/D^2) * Π_{i=1}^D ( 1 + i * Σ_{j=1}^{32} |2^j z_i - round(2^j z_i)| / 2^j )^{10/D^{1.2}}
+               - 10/D^2 + f_pen(x) + f_opt
+
+      z = Q Λ^{100} R (x - x_opt)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    x = np.asarray(x, dtype=float)
+    x_opt = np.asarray(x_opt, dtype=float)
+    D = len(x)
+
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+
+    y = R.dot(x - x_opt)
+    lam = _lambda_diag(alpha=100.0, dim=D)
+    y = lam * y
+    z = Q.dot(y)
+
+    obj = _katsuura_core_jit(z)
+
+    obj += float(f_penalty(x))
+    return float(obj + f_opt)
+
+
+def bbob2013_lunacek_birastrigin(
+    x: np.ndarray, x_opt: np.ndarray, f_opt: float, seed: int
+) -> float:
+    """
+    Lunacek bi-Rastrigin Function (f24) with ⊗ as element-wise multiplication:
+
+      f24(x) = min( Σ (x_hat_i - μ0)^2 , dD + s Σ (x_hat_i - μ1)^2 )
+               + 10( D - Σ cos(2π z_i) ) + 10^4 f_pen(x) + f_opt
+
+      x_hat_i = 2 * sign(x_opt_i) * x_i
+      z = Q Λ^{100} R (x_hat - μ0 * 1)
+
+      μ0 = 2.5, d = 1
+      s = 1 - 1/(2 sqrt(D+20) - 8.2)
+      μ1 = - sqrt((μ0^2 - d)/s)
+
+    Args:
+        x (np.ndarray): Input vector of length D.
+        x_opt (np.ndarray): Instance shift (optimum location for most functions), length D.
+        f_opt (float): Optimal function value shift.
+        seed (int): Seed controlling the instance-specific random components.
+
+    Returns:
+        float: Function value at x.
+    """
+    x = np.asarray(x, dtype=float)
+    x_opt = np.asarray(x_opt, dtype=float)
+    D = len(x)
+
+    mu0 = 2.5
+    d = 1.0
+    s = 1.0 - 1.0 / (2.0 * math.sqrt(float(D) + 20.0) - 8.2)
+    mu1 = -math.sqrt((mu0 * mu0 - d) / s)
+
+    one_pm = np.sign(x_opt)
+    one_pm[one_pm == 0.0] = 1.0
+    x_hat = 2.0 * one_pm * x
+
+    R = generate_rotation_matrix(D, seed=seed)
+    Q = generate_rotation_matrix(D, seed=seed + 1)
+
+    y = x_hat - mu0
+    y = R.dot(y)
+    lam = _lambda_diag(alpha=100.0, dim=D)
+    y = lam * y
+    z = Q.dot(y)
+
+    funnel_ras = _lunacek_birastrigin_core_jit(x_hat, z, mu0, mu1, d, s, D)
+
+    obj = funnel_ras + 1e4 * float(f_penalty(x))
+    return float(obj + f_opt)
+
+
+BBOB_FUNCTIONS: Dict[str, Callable[..., float]] = {
+    # --- Family 1: Separable ---
+    "bbob_2013_sphere": bbob2013_sphere,  # f1
+    "bbob_2013_ellipsoidal": bbob2013_ellipsoidal,  # f2
+    "bbob_2013_rastrigin": bbob2013_rastrigin,  # f3
+    "bbob_2013_buche_rastrigin": bbob2013_buche_rastrigin,  # f4
+    "bbob_2013_linear_slope": bbob2013_linear_slope,  # f5
+    # --- Family 2: Low / moderate conditioning ---
+    "bbob_2013_attractive_sector": bbob2013_attractive_sector,  # f6
+    "bbob_2013_step_ellipsoidal": bbob2013_step_ellipsoidal,  # f7
+    "bbob_2013_rosenbrock_original": bbob2013_rosenbrock_original,  # f8
+    "bbob_2013_rosenbrock_rotated": bbob2013_rosenbrock_rotated,  # f9
+    # --- Family 3: High conditioning, unimodal ---
+    "bbob_2013_ellipsoidal_rotated": bbob2013_ellipsoidal_rotated,  # f10
+    "bbob_2013_discus": bbob2013_discus,  # f11
+    "bbob_2013_bent_cigar": bbob2013_bent_cigar,  # f12
+    "bbob_2013_sharp_ridge": bbob2013_sharp_ridge,  # f13
+    "bbob_2013_different_powers": bbob2013_different_powers,  # f14
+    # --- Family 4: Multimodal, adequate global structure ---
+    "bbob_2013_rastrigin_rotated": bbob2013_rastrigin_rotated,  # f15
+    "bbob_2013_weierstrass": bbob2013_weierstrass,  # f16
+    "bbob_2013_schaffers_f7": bbob2013_schaffers_f7,  # f17
+    "bbob_2013_schaffers_f7_illcond": bbob2013_schaffers_f7_illcond,  # f18
+    "bbob_2013_griewank_rosenbrock": bbob2013_griewank_rosenbrock,  # f19
+    # --- Family 5: Multimodal, weak global structure ---
+    "bbob_2013_schwefel": bbob2013_schwefel,  # f20
+    "bbob_2013_gallagher_101": bbob2013_gallagher_101,  # f21
+    "bbob_2013_gallagher_21": bbob2013_gallagher_21,  # f22
+    "bbob_2013_katsuura": bbob2013_katsuura,  # f23
+    "bbob_2013_lunacek_birastrigin": bbob2013_lunacek_birastrigin,  # f24
 }
 
-_seeds: Dict[str, int] = {
-    "bbob_2013_ellipsoidal": 100,
-    "bbob_2013_buche_rastrigin": 101,
-    "bbob_2013_attractive_sector": 102,
-    "bbob_2013_discus": 103,
-    "bbob_2013_bent_cigar": 104,
-    "bbob_2013_sharp_ridge": 105,
-    "bbob_2013_different_powers": 106,
-}
 
-_bounds_overrides: Dict[str, Tuple[float, float]] = {}
-_default_dim_bbob = 10
-
-_bbob_2013_configs: Dict[str, dict] = {}
-
-for name, fn in _fn_name_map.items():
-    seed = _seeds[name]
-    inst = generate_bbob_instance(_default_dim_bbob, seed)
-    x_opt = inst["x_opt"]
-    f_opt = inst["f_opt"]
-    lb, ub = _bounds_overrides.get(name, (-5.0, 5.0))
-
-    def make_objective(func, x_opt_vec, f_opt_val, s):
-        def objective(x: np.ndarray) -> float:
-            return func(x, x_opt=x_opt_vec, f_opt=f_opt_val, seed=s)
-        return objective
-
-    bbob_callable = make_objective(fn, x_opt, f_opt, seed)
-
-    _bbob_2013_configs[name] = {
-        "func": bbob_callable,
-        "default_dim": _default_dim_bbob,
-        "default_bounds": (lb, ub),
-        "opt": f_opt,
-        "opt_point": (lambda xo=x_opt: (lambda d: xo.copy())),
-        "x_opt": x_opt,
-        "seed": seed,
-    }
-
-_ALL_PROBLEM_CONFIGS = {**_basic_configs, **_bbob_2013_configs}
-
-
-def create_problems(
-    names: List[str],
+def generate_specific_instance_bbob(
+    problem_name: str,
     epsilon: float = 1e-4,
-    override_dims: Dict[str, int] = None,
-    override_bounds: Dict[str, Tuple[float, float]] = None,
-    transforms: Optional[dict] = None,
-) -> Dict[str, OptimizationProblem]:
+    problem_dim: int = DEFAULT_DIMENSION,
+    bounds: Tuple[float, float] = DEFAULT_BOUNDS,
+    problem_seed: int = 42,
+    additional_identifier: str = "",
+) -> OptimizationProblem:
     """
-    Build OptimizationProblem dict from names.
+    Build a single BBOB OptimizationProblem instance with fixed dimension and seed.
 
-    If `transforms` is provided, the composed function is:
-        g(x) = output_scale * base_fn(x - shift) + value_offset
+    The returned problem wraps the selected BBOB function as an objective callable and
+    includes the corresponding instance-specific optimum (x_opt) and optimum value (f_opt).
 
-    Optimum mapping:
-        x_opt' = x_opt + shift
-        f_opt' = output_scale * f_opt + value_offset
+    Args:
+        problem_name (str): Key of the BBOB function to instantiate (must exist in `BBOB_FUNCTIONS`).
+        epsilon (float): Success tolerance used by `OptimizationProblem.is_success(...)`.
+        problem_dim (int): Dimensionality of the decision vector.
+        bounds (Tuple[float, float]): Lower/upper bound shared by all dimensions.
+        problem_seed (int): Seed controlling the BBOB instance generation (x_opt, f_opt, etc.).
+        additional_identifier (str): Extra string appended to the problem identifier for uniqueness.
+
+    Returns:
+        OptimizationProblem: Configured optimization problem instance.
+
+    Raises:
+        ValueError: If `problem_name` is not a known BBOB function.
     """
-    override_dims = override_dims or {}
-    override_bounds = override_bounds or {}
-    result: Dict[str, OptimizationProblem] = {}
+    if problem_name not in BBOB_FUNCTIONS:
+        raise ValueError(f"Unknown BBOB function: {problem_name!r}")
+    base_fn = BBOB_FUNCTIONS[problem_name]
 
-    for pname in names:
-        if pname in _basic_configs:
-            entry = _basic_configs[pname]
-            dim = override_dims.get(pname, entry["default_dim"])
-            lb, ub = override_bounds.get(pname, entry["default_bounds"])
-            func: Callable[[np.ndarray], float] = entry["func"]
-            f_opt = float(entry["opt"])
-            bounds_array = np.tile((lb, ub), (dim, 1))
-            base_xopt = entry["opt_point"](dim) if "opt_point" in entry else None
+    inst = generate_bbob_instance(problem_dim, problem_seed)
+    x_opt = np.asarray(inst["x_opt"], dtype=float)
+    f_opt = float(inst["f_opt"])
 
-            seed_label = transforms.get("_stable_label", pname) if transforms else pname
-            wrapped_fn, mapped_xopt, mapped_fopt = _compose_objective_with_transforms(
-                base_fn=func,
-                label=seed_label,
-                dim=dim,
-                transforms_cfg=transforms,
-                base_xopt=base_xopt,
-                base_fopt=f_opt,
-            )
+    x_opt = override_x_opt_if_required(
+        problem_name=problem_name,
+        x_opt=x_opt,
+        dim=problem_dim,
+        seed=problem_seed,
+    )
+    if problem_name == "bbob_2013_linear_slope":
+        x_opt = 5.0 * np.where(x_opt >= 0.0, 1.0, -1.0)
 
-            opt = OptimizationProblem(
-                objective_function=wrapped_fn,
-                bounds=bounds_array,
-                maximize=False,
-                target_value=mapped_fopt,
-                epsilon=float(epsilon),
-                x_opt=mapped_xopt,
-            )
-            result[pname] = opt
-            continue
+    seed = int(problem_seed)
+    x_opt_vec = x_opt.copy()
 
-        if pname.startswith("bbob_2013_"):
-            dim = override_dims.get(pname, _default_dim_bbob)
-            lb, ub = override_bounds.get(pname, _bounds_overrides.get(pname, (-5.0, 5.0)))
+    def objective(x: np.ndarray) -> float:
+        """
+        Evaluate the instance.
 
-            seed = _seeds.get(pname, 0)
-            inst = generate_bbob_instance(dim, seed)
-            x_opt = inst["x_opt"]
-            f_opt = inst["f_opt"]
+        Args:
+            x (np.ndarray): Candidate solution.
 
-            base_fn = _fn_name_map.get(pname, None)
+        Returns:
+            float: Function value, including `f_opt`.
+        """
+        x = np.asarray(x, dtype=float)
+        return float(base_fn(x, x_opt=x_opt_vec, f_opt=f_opt, seed=seed))
 
-            if base_fn is not None:
-                def make_objective(func, x_opt_vec, f_opt_val, s):
-                    def objective(x: np.ndarray) -> float:
-                        return func(x, x_opt=x_opt_vec, f_opt=f_opt_val, seed=s)
-                    return objective
-                bbob_callable = make_objective(base_fn, x_opt, f_opt, seed)
-            else:
-                def bbob_callable(x: np.ndarray) -> float:
-                    return 0.0
+    lb, ub = float(bounds[0]), float(bounds[1])
+    bounds_array = np.tile(np.array([lb, ub], dtype=float), (int(problem_dim), 1))
 
-            bounds_array = np.tile((lb, ub), (dim, 1))
-            base_xopt = x_opt.copy()
-
-            seed_label = transforms.get("_stable_label", pname) if transforms else pname
-            wrapped_fn, mapped_xopt, mapped_fopt = _compose_objective_with_transforms(
-                base_fn=bbob_callable,
-                label=seed_label,
-                dim=dim,
-                transforms_cfg=transforms,
-                base_xopt=base_xopt,
-                base_fopt=float(f_opt),
-            )
-
-            opt = OptimizationProblem(
-                objective_function=wrapped_fn,
-                bounds=bounds_array,
-                maximize=False,
-                target_value=mapped_fopt,
-                epsilon=float(epsilon),
-                x_opt=mapped_xopt,
-            )
-            result[pname] = opt
-            continue
-
-        raise ValueError(f"Unknown problem name '{pname}' in create_problems().")
-
-    return result
+    return OptimizationProblem(
+        objective_function=objective,
+        bounds=bounds_array,
+        maximize=False,
+        target_value=f_opt,
+        epsilon=float(epsilon),
+        x_opt=x_opt.copy(),
+        problem_identifier=f"{problem_name}_{additional_identifier}",
+        seed=int(problem_seed),
+    )

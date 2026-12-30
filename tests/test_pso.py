@@ -1,16 +1,19 @@
 import numpy as np
-import pytest
 
 from benchmarking.optimization_problem import OptimizationProblem
-from evolutionary_algorithms.pso import ParticleSwarmOptimizer  # adjust import to your module
+from evolutionary_algorithms.pso import (
+    ParticleSwarmOptimizer,  # adjust import to your module
+)
 
 
 def _make_problem(dim=3, nan_on_pos0=False, target=None, epsilon=1e-8):
     bounds = np.tile(np.array([-1.0, 1.0]), (dim, 1))
+
     def f(x):
         if nan_on_pos0 and x[0] > 0:
             return float("nan")
         return float(np.sum(x**2))
+
     prob = OptimizationProblem(
         objective_function=f,
         bounds=bounds,
@@ -58,12 +61,16 @@ def test_evaluate_counts_and_maps_nan():
 def test_pc_per_particle_shape_clipping_and_S1():
     prob = _make_problem(dim=2)
     rng = np.random.RandomState(3)
-    pso = ParticleSwarmOptimizer(prob, population_size=6, a=0.05, b=0.95, pc_shift=0.2, random_state=rng)
+    pso = ParticleSwarmOptimizer(
+        prob, population_size=6, a=0.05, b=0.95, pc_shift=0.2, random_state=rng
+    )
     pc = pso._pc_per_particle()
     assert pc.shape == (6,)
     assert np.all(pc >= 0.0) and np.all(pc <= 1.0)
 
-    pso1 = ParticleSwarmOptimizer(prob, population_size=1, a=0.2, b=0.3, random_state=np.random.RandomState(4))
+    pso1 = ParticleSwarmOptimizer(
+        prob, population_size=1, a=0.2, b=0.3, random_state=np.random.RandomState(4)
+    )
     pc1 = pso1._pc_per_particle()
     assert np.allclose(pc1, [0.5])
 
@@ -79,7 +86,6 @@ def test_resample_exemplars_ensures_at_least_one_other():
     self_idx = np.broadcast_to(np.arange(pso.pop_size).reshape(-1, 1), ex.shape)
     rows_all_self = np.all(ex == self_idx, axis=1)
     assert not np.any(rows_all_self)
-
 
 
 def test_step_respects_vmax_and_reflection():
@@ -98,6 +104,7 @@ def test_step_respects_vmax_and_reflection():
     class DummyRng:
         def rand(self, s0, s1):
             return np.ones((s0, s1))
+
     pso.rng = DummyRng()
 
     lower, upper = np.asarray(prob.bounds).T
@@ -143,7 +150,9 @@ def test_update_bests_and_stagnation_counters():
 def test_resample_exemplars_for_stagnant_triggers():
     prob = _make_problem(dim=3)
     rng = np.random.RandomState(8)
-    pso = ParticleSwarmOptimizer(prob, population_size=6, refreshing_gap=2, random_state=rng)
+    pso = ParticleSwarmOptimizer(
+        prob, population_size=6, refreshing_gap=2, random_state=rng
+    )
     stale = pso._exemplar_idx.copy()
     pso._no_improve_counter[:] = 2
     pso._resample_exemplars_for_stagnant()
@@ -156,7 +165,15 @@ def test_apply_control_updates_and_refresh():
     rng = np.random.RandomState(9)
     pso = ParticleSwarmOptimizer(prob, population_size=5, random_state=rng)
     before = pso._exemplar_idx.copy()
-    pso.apply_control({"a": 0.2, "b": 0.6, "pc_shift": 0.1, "inertia_weight": 0.9, "refreshing_gap": 5})
+    pso.apply_control(
+        {
+            "a": 0.2,
+            "b": 0.6,
+            "pc_shift": 0.1,
+            "inertia_weight": 0.9,
+            "refreshing_gap": 5,
+        }
+    )
     after = pso._exemplar_idx
     assert pso.inertia_weight == 0.9
     assert pso.refreshing_gap == 5
@@ -164,17 +181,33 @@ def test_apply_control_updates_and_refresh():
     assert not np.allclose(before, after)
 
 
-def test_run_generation_success_and_max_gens():
+def test_run_generation_stops_at_budget_and_records_success():
     prob = _make_problem(dim=2)
     rng = np.random.RandomState(10)
-    pso = ParticleSwarmOptimizer(prob, population_size=4, max_number_generation=0, random_state=rng)
-    assert not pso.run_generation(1)
+    pso = ParticleSwarmOptimizer(
+        prob, population_size=4, max_number_generation=3, random_state=rng
+    )
+    assert pso.run_generation(2) is False
+    assert pso.run_generation(5) is True
+    assert pso.generation == 3
 
     bounds = np.tile(np.array([-1.0, 1.0]), (2, 1))
-    def zero_fn(x): return 0.0
-    prob2 = OptimizationProblem(objective_function=zero_fn, bounds=bounds, maximize=False, target_value=0.0, epsilon=1e-12)
-    pso2 = ParticleSwarmOptimizer(prob2, population_size=3, random_state=np.random.RandomState(11))
-    assert pso2.run_generation(1) is True
+
+    def zero_fn(x):
+        return 0.0
+
+    prob2 = OptimizationProblem(
+        objective_function=zero_fn,
+        bounds=bounds,
+        maximize=False,
+        target_value=0.0,
+        epsilon=1e-12,
+    )
+    pso2 = ParticleSwarmOptimizer(
+        prob2, population_size=3, random_state=np.random.RandomState(11)
+    )
+    assert pso2.run_generation(1) is False
+    assert pso2.success
 
 
 def test_record_generation_history_and_reset_population():

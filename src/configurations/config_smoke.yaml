@@ -1,0 +1,203 @@
+# Reduced budget to check in minutes that the whole flow works. Every parameter is described in README.md.
+
+mlflow:
+  enabled: false  # Set to true to enable MLflow tracking
+  experiment_name: "DE_RL_Tuning_Simple"
+  tracking_uri: null
+  tags:
+    project: "EA_RL"
+    team: "opt-rl"
+
+experiment:
+  history_path: "results_smoke/history_all.pkl"
+  results_dir: "./results_smoke"
+  execution_tag: "smoke"
+
+bbob:
+  family: "3"
+  dimension: 10
+
+  families:
+    "1":  # Separable
+      functions:
+        - bbob_2013_sphere
+        - bbob_2013_ellipsoidal
+        - bbob_2013_rastrigin
+        - bbob_2013_buche_rastrigin
+        - bbob_2013_linear_slope
+
+    "2":  # Low / moderate conditioning
+      functions:
+        - bbob_2013_attractive_sector
+        - bbob_2013_step_ellipsoidal
+        - bbob_2013_rosenbrock_original
+        - bbob_2013_rosenbrock_rotated
+
+    "3":  # High conditioning, unimodal
+      functions:
+        - bbob_2013_ellipsoidal_rotated
+        - bbob_2013_discus
+        - bbob_2013_bent_cigar
+        - bbob_2013_sharp_ridge
+        - bbob_2013_different_powers
+
+    "4":  # Multi-modal, adequate global structure
+      functions:
+        - bbob_2013_rastrigin_rotated      # f15
+        - bbob_2013_weierstrass            # f16
+        - bbob_2013_schaffers_f7           # f17
+        - bbob_2013_schaffers_f7_illcond   # f18
+        - bbob_2013_griewank_rosenbrock    # f19
+
+    "5":  # Multi-modal, weak global structure
+      functions:
+        - bbob_2013_schwefel               # f20
+        - bbob_2013_gallagher_101          # f21
+        - bbob_2013_gallagher_21           # f22
+        - bbob_2013_katsuura               # f23
+        - bbob_2013_lunacek_birastrigin    # f24
+
+  split:
+    test_functions: 2 # Train function number can be inferred from test number
+
+  instances_per_problem:
+    train: 1
+    test: 1
+
+  seeds:
+    instance_generation_train: 1234
+    instance_generation_test: 5678
+    shuffle_generation_train: 9999
+    algorithm_generation_train: 2222
+    algorithm_generation_test: 2225
+    # Dedicated seed for re-evaluating the trained policy on the train instances.
+    # Kept distinct from algorithm_generation_train so the re-evaluation does not
+    # reuse the seeds consumed during training rollouts.
+    algorithm_generation_train_eval: 3333
+
+  # When true, after the normal test-evaluation phase the trained policy is
+  # re-evaluated on the (reproducible) train instances using the same protocol
+  # as the test phase (testing_repetitions_per_instance, same generation budget).
+  evaluate_on_train_instances: true
+
+  training_epochs: 1
+
+  testing_repetitions_per_instance: 2
+
+  max_generations_test_per_execution: 200 # Upper bound of number of generations test
+  max_steps_per_episode_training: 300 # Steps limit per train instance (used if train_limit_mode: "steps")
+  train_limit_mode: "generations"  # "steps" to limit by steps, "generations" to limit by same generations as test
+
+problem_epsilon: 1e-3
+log_training_plots: False
+log_test_plots: False  # Disabled by default to save memory; set to True to generate test plots/artifacts
+save_artifacts: False  # Disabled by default; set to True to save history.pkl and best_individual_exec.json
+# When True, write only the log and the last agent checkpoint: no histories, metadata files
+# or configuration snapshot. Recommended when several experiments run at the same time.
+minimal_save: True
+
+differential_evolution:
+  population_size: 100
+  differential_weights: 0.8
+  crossover_probability: 0.9
+  base_index_strategy: "rand"
+  differential_number: 2
+  recombination_strategy: "binomial"
+  differentials_weights_strategy: "given"
+
+# Add `continuous: true` to a hyperparameter to select its value directly (required by the
+# jade and shade controllers). Without it, the range is split into intervals of width epsilon.
+action_space:
+  hyperparameters:
+    differential_weights:
+      range: [0.0, 1.0]
+    crossover_probability:
+      range: [0.0, 1.0]
+  controllable_parameters:
+    - differential_weights
+    - crossover_probability
+  epsilon: 0.01
+
+rl_environment:
+  num_generations_per_iteration: 10
+  reward_type: "combined_increment_with_binary"
+  omega: 0.5
+  ref_window: 5
+  time_scale: 1.0
+  reward_clipping: null   # null or "tanh"
+  mh_alpha: 0.6           # multi-horizon: weight for short-term signal
+  mh_k: 5                 # multi-horizon: steps back for long-term
+  observables:
+    - generation_log
+    - average_pop_fitness
+    - entropy
+    - std_fitness
+    - fitness_improvement
+    - stagnation
+    - genotypic_diversity
+    - best_fitness_norm
+    - avg_distance_from_best
+
+  observables_config:
+    fitness_improvement:
+      window: 1
+    stagnation:
+      max_stag: 100
+
+agent:
+  type: "ppo"
+  config:
+    batch_size: 32
+    learning_rate: 0.001
+    entropy_regularization: 0.0  # 0.0 = disabled, 0.01 = moderate exploration
+  pretrained_dir: null
+
+controller_type: "rl"        # jade | shade | rl | random | noop | rechenberg | heuristic_clpso
+
+popde:
+  c: 0.1            # learning rate factor for the mean
+  history_size: 5   # only used by SHADE; ignored by JADE
+
+algorithm: "de"          # "de" by default | "es" | "pso"
+
+evolutionary_strategies:
+  mu: 30
+  lamda: 200
+  phro: 2
+  epsilon0: 1e-4
+  tau: 0.3
+  tau_prime: 0.2
+  mutation_steps: 1
+  recombination_individuals_strategy: "discrete"
+  recombination_strategy_strategy: "averaged_intermediate"
+  survivor_strategy: "mu+lambda"
+  external_sigma_control: true
+
+particle_swarm_optimization:
+  population_size: 100
+  inertia_weight: 0.9
+  acceleration_coefficient: 1.8
+  refreshing_gap: 20
+  a: 0.05
+  b: 0.45
+  pc_shift: 0.0
+  vmax_factor: 0.30
+  reflection_damping: 0.5
+
+heuristic_clpso:
+  history_window: 30
+  stagnation_patience: 80
+  shock_length: 15
+  smooth: 0.35
+  w_min: 0.40
+  w_max: 0.95
+  c_min: 1.20
+  c_max: 2.50
+  pc_shift_min: -0.30
+  pc_shift_max: 0.30
+  vmax_min: 0.10
+  vmax_max: 0.50
+  div_low: 0.05
+  div_high: 0.15
+  sr_low: 0.10
+  sr_high: 0.40

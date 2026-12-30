@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from controllers.pop_de_controller import PopDEController
 import controllers.pop_de_controller as pc
+from controllers.pop_de_controller import PopDEController
 
 # Dummy algorithm and environment for train/infer tests
 after = None

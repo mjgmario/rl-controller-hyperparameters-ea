@@ -76,3 +76,33 @@ def test_combined_increment_with_binary():
     hist = [6.0, 5.5]
     result = rf.combined_increment_with_binary(pre, post, hist)
     assert result > 0.0
+
+
+def test_log_improvement_reward():
+    result = rf.log_improvement_reward(np.array([9.0, 12.0]), np.array([4.0, 9.0]))
+    assert result == pytest.approx(np.log(10.0 / 5.0))
+    assert rf.log_improvement_reward(np.array([4.0]), np.array([9.0])) == 0.0
+
+
+def test_population_fraction_reward():
+    pre, post = np.array([5.0, 4.0, 3.0, 2.0]), np.array([4.0, 4.0, 3.0, 1.0])
+    assert rf.population_fraction_reward(pre, post) == 0.5
+
+
+def test_combined_fraction_reward():
+    pre, post = np.array([4.0, 6.0]), np.array([2.0, 6.0])
+    # Relative improvement (0.5) + new best (1.0) + 0.3 * improved fraction (0.5)
+    result = rf.combined_fraction_reward(pre, post, [4.0, 2.0])
+    assert result == pytest.approx(0.5 + 1.0 + 0.15)
+
+
+def test_composite_reward():
+    pre, post = np.array([4.0, 6.0]), np.array([2.0, 6.0])
+    result = rf.composite_reward(pre, post, [4.0, 2.0])
+    assert result == pytest.approx(np.log(5.0 / 3.0) + 0.15 + 0.2)
+
+
+def test_multi_horizon_wrapper():
+    assert rf.multi_horizon_wrapper(0.8, [5.0, 4.0], alpha=0.6, k=2) == 0.8
+    result = rf.multi_horizon_wrapper(0.8, [9.0, 5.0, 4.0], alpha=0.6, k=2)
+    assert result == pytest.approx(0.6 * 0.8 + 0.4 * np.log(10.0 / 5.0))

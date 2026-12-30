@@ -1,12 +1,19 @@
-from typing import Tuple, Union
+"""Evolution Strategies with self-adaptive, Rechenberg or external step-size control."""
+
+import logging
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
 from benchmarking.optimization_problem import OptimizationProblem
 from utils import constants
 
+logger = logging.getLogger(__name__)
+
 
 class EvolutionaryStrategies:
+    """(mu, lambda) and (mu + lambda) Evolution Strategies."""
+
     def __init__(
         self,
         problem: OptimizationProblem,
@@ -109,11 +116,19 @@ class EvolutionaryStrategies:
         self.window_r = int(window_r)
         self.success_counter = 0
         self.external_sigma_control = external_sigma_control
+        self.success = False
+        self.first_gen_success = -1
+        self.first_success_num_evaluations = -1
 
-    def run_generation(self, num_generations):
+    def run_generation(self, num_generations: Optional[int]) -> bool:
         """
-        :return:
-        success or not (boolean value)
+        Run generations until the requested number or the budget is reached.
+
+        Args:
+            num_generations (Optional[int]): Generations to run; 1 if None.
+
+        Returns:
+            bool: True if the generation budget is exhausted, False otherwise.
         """
         num_generations = 1 if num_generations is None else num_generations
         for _ in range(num_generations):
@@ -166,9 +181,13 @@ class EvolutionaryStrategies:
             success = self.update_parameters_end_iteration(
                 self.generation, self.population, min_child_value
             )
-            if success:
-                return True
+            if not self.success and success:
+                self.success = True
+                self.first_gen_success = self.generation
+                self.first_success_num_evaluations = self.num_function_calls
             self.generation += 1
+            if self.generation >= self.max_number_generation:
+                return True
         return False
 
     def initialize_population(
@@ -220,12 +239,13 @@ class EvolutionaryStrategies:
             else:
                 self.strategy_parameters *= self.c_down
 
-            self.strategy_parameters = np.maximum(
-                self.strategy_parameters, self.epsilon0
+            np.maximum(
+                self.strategy_parameters, self.epsilon0, out=self.strategy_parameters
             )
             self.success_counter = 0
 
-    def reset_population(self):
+    def reset_population(self) -> None:
+        """Start a new run: new population, counters at zero and no recorded success."""
         self.best_individuals = []
         self.best_individual_value = np.inf
         self.best_individual_execution = None
@@ -237,6 +257,9 @@ class EvolutionaryStrategies:
         ) = self.initialize_population()
         self.num_function_calls = len(self.population)
         self.generation = 0
+        self.success = False
+        self.first_gen_success = -1
+        self.first_success_num_evaluations = -1
 
     def recombine(self, parents: np.ndarray, strategy: str) -> np.ndarray:
         """
@@ -401,7 +424,16 @@ class EvolutionaryStrategies:
         norm = np.random.normal(0, 1, n)
         return individual + strategy_params * norm
 
-    def safe_fitness(self, individual):
+    def safe_fitness(self, individual: np.ndarray) -> float:
+        """
+        Evaluate an individual, mapping errors and invalid values to +inf.
+
+        Args:
+            individual (np.ndarray): Candidate solution.
+
+        Returns:
+            float: Fitness value, or +inf if it cannot be computed.
+        """
         try:
             value = self.fitness_function(individual)
 
@@ -410,15 +442,15 @@ class EvolutionaryStrategies:
                 or not isinstance(value, (float, int))
                 or not np.isfinite(value)
             ):
-                print(
-                    f"[WARNING] Invalid fitness value for individual {individual}: {value}"
+                logger.warning(
+                    f"Invalid fitness value for individual {individual}: {value}"
                 )
                 return np.inf
 
             return value
 
         except Exception as e:
-            print(f"[WARNING] Fitness function error for individual {individual}: {e}")
+            logger.warning(f"Fitness function error for individual {individual}: {e}")
             return np.inf
 
     def select_survivors(

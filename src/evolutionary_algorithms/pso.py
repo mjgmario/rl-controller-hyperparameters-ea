@@ -1,9 +1,15 @@
+"""Comprehensive Learning Particle Swarm Optimization (CLPSO)."""
+
 from __future__ import annotations
-from typing import Tuple, Optional, Dict, Any, Union
+
+from typing import Any, Dict, Optional, Tuple
+
 import numpy as np
 
-from evolutionary_algorithms.abstract_evolutionary_algorithm import AbstractEvolutionaryAlgorithm
 from benchmarking.optimization_problem import OptimizationProblem
+from evolutionary_algorithms.abstract_evolutionary_algorithm import (
+    AbstractEvolutionaryAlgorithm,
+)
 
 
 class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
@@ -24,7 +30,6 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
       - vmax_factor                    # velocity clamp relative to bounds range (per-dimension)
       - reflection_damping             # damping factor upon boundary reflection in violated dimensions
     """
-
 
     def __init__(
         self,
@@ -93,15 +98,17 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
         self.generation = 0
         self.num_function_calls = 0
 
-        self._exemplar_idx: np.ndarray                    # shape: (S, D), indices into pbest_pos
-        self._no_improve_counter: np.ndarray              # shape: (S,)
-        self._dim_index = np.arange(self.dim)[None, :]    # shape: (1, D) for broadcasting
+        self._exemplar_idx: np.ndarray  # shape: (S, D), indices into pbest_pos
+        self._no_improve_counter: np.ndarray  # shape: (S,)
+        self._dim_index = np.arange(self.dim)[None, :]  # shape: (1, D) for broadcasting
 
         self.rng = random_state if random_state is not None else np.random.RandomState()
         self.population, self.fitness_values = self.initialize_population()
         self.max_number_generation = int(max_number_generation)
         self._post_init_clpso_structures()
-
+        self.success = False
+        self.first_gen_success = -1
+        self.first_success_num_evaluations = -1
 
     def initialize_population(self) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -124,14 +131,13 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
 
     def run_generation(self, num_generations: int) -> bool:
         """
-        Perform `num_generations` CLPSO generations (or until success/max gens).
+        Perform `num_generations` CLPSO generations, or fewer if the budget is exhausted.
 
         Args:
             num_generations (int): Number of generations to execute in this call.
 
         Returns:
-            bool: True if `problem.is_success(gbest_fit)` becomes True during the run;
-                  False otherwise or if `max_number_generation` is reached.
+            bool: True if `max_number_generation` is reached, False otherwise.
 
         Notes:
             - Updates `generation`, `gbest_pos/gbest_fit`, and appends to `best_individuals`.
@@ -144,11 +150,13 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
             self._update_bests_and_stagnation()
             self._record_generation_history()
             success = self.problem.is_success(self.gbest_fit)
+            if not self.success and success:
+                self.success = True
+                self.first_gen_success = self.generation
+                self.first_success_num_evaluations = self.num_function_calls
             self.generation += 1
-            if success:
-                return True
             if self.generation >= self.max_number_generation:
-                return False
+                return True
 
             self._resample_exemplars_for_stagnant()
 
@@ -188,10 +196,16 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
         self.best_individuals.clear()
         self.best_individual_value = float("inf")
         self.best_individual_execution = None
+        self.success = False
+        self.first_gen_success = -1
+        self.first_success_num_evaluations = -1
 
     def apply_control(self, control: Dict[str, Any]) -> None:
         """
         Apply online hyperparameter changes from an external controller.
+
+        Args:
+            control (Dict[str, Any]): New value of every hyperparameter to change.
 
         Supported keys (all optional):
             - "inertia_weight" (float)
@@ -228,13 +242,16 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
             full_refresh = True
 
         if "vmax_factor" in control:
-            self.vmax_factor = None if control["vmax_factor"] is None else float(control["vmax_factor"])
+            self.vmax_factor = (
+                None
+                if control["vmax_factor"] is None
+                else float(control["vmax_factor"])
+            )
         if "reflection_damping" in control:
             self.reflection_damping = float(control["reflection_damping"])
 
         if full_refresh:
             self._resample_exemplars(indices=np.arange(self.pop_size), force=True)
-
 
     def _post_init_clpso_structures(self) -> None:
         """
@@ -251,9 +268,13 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
 
         if self.vmax_factor is not None:
             vmax = np.clip(self.vmax_factor * span, 1e-32, None)
-            self.velocities = self.rng.uniform(low=-vmax, high=vmax, size=(self.pop_size, self.dim))
+            self.velocities = self.rng.uniform(
+                low=-vmax, high=vmax, size=(self.pop_size, self.dim)
+            )
         else:
-            self.velocities = self.rng.uniform(low=-0.5 * span, high=0.5 * span, size=(self.pop_size, self.dim))
+            self.velocities = self.rng.uniform(
+                low=-0.5 * span, high=0.5 * span, size=(self.pop_size, self.dim)
+            )
 
         self.pbest_pos = self.population.copy()
         self.pbest_fit = self.fitness_values.copy()
@@ -262,7 +283,9 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
         self.gbest_fit = float(self.pbest_fit[best_idx])
 
         self._no_improve_counter = np.zeros(self.pop_size, dtype=int)
-        self._exemplar_idx = np.tile(np.arange(self.pop_size).reshape(-1, 1), (1, self.dim))
+        self._exemplar_idx = np.tile(
+            np.arange(self.pop_size).reshape(-1, 1), (1, self.dim)
+        )
         self._resample_exemplars(indices=np.arange(self.pop_size), force=True)
 
     def _evaluate(self, pop: np.ndarray) -> np.ndarray:
@@ -298,7 +321,9 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
             base = np.array([self.a + self.b], dtype=float)
         else:
             idx = np.arange(S, dtype=float)
-            base = self.a + self.b * ((np.exp(10.0 * idx / (S - 1.0)) - 1.0) / (np.exp(10.0) - 1.0))
+            base = self.a + self.b * (
+                (np.exp(10.0 * idx / (S - 1.0)) - 1.0) / (np.exp(10.0) - 1.0)
+            )
         pc = np.clip(base + self.pc_shift, 0.0, 1.0)
         return pc
 
@@ -360,7 +385,10 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
         exemplars = self.pbest_pos[self._exemplar_idx, cols]
 
         r = self.rng.rand(self.pop_size, self.dim)
-        self.velocities = self.inertia_weight * self.velocities + self.acceleration_coefficient * r * (exemplars - self.population)
+        self.velocities = (
+            self.inertia_weight * self.velocities
+            + self.acceleration_coefficient * r * (exemplars - self.population)
+        )
 
         if self.vmax_factor is not None:
             span = upper - lower
@@ -371,11 +399,10 @@ class ParticleSwarmOptimizer(AbstractEvolutionaryAlgorithm):
 
         below = self.population < lower
         above = self.population > upper
-        self.population = np.where(below, lower, self.population)
-        self.population = np.where(above, upper, self.population)
+        np.copyto(self.population, lower, where=below)
+        np.copyto(self.population, upper, where=above)
         self.velocities[below] *= -self.reflection_damping
         self.velocities[above] *= -self.reflection_damping
-
 
     def _update_bests_and_stagnation(self) -> None:
         """

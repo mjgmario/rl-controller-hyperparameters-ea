@@ -1,3 +1,6 @@
+"""Arithmetic operations applied to hyperparameters."""
+
+
 class Operation:
     """
     Represents an arithmetic operation used to adjust a hyperparameter.
